@@ -74,6 +74,10 @@ const val REPLY_POLL_INTERVAL_MS = 2500L
 const val REPLY_POLL_MAX_MINUTES = 60
 /** 実行ログのうち画面に出す末尾行数。 */
 const val RUN_TAIL_LINES = 8
+/** 一覧のバックグラウンド自動更新間隔（前面にいる間だけ回す）。 */
+const val LIST_POLL_INTERVAL_MS = 20_000L
+/** 新規セッション作成後、実スレッドが一覧に現れるまで探し続ける上限。 */
+const val NEW_SESSION_MATCH_MAX_MINUTES = 5
 
 enum class InboxFilter { ALL, UNREAD, STARRED, ARCHIVED, PINNED, RUNNING, SNOOZED }
 
@@ -212,6 +216,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(InboxUiState())
     val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
     private var replyPollJob: Job? = null
+    private var listPollJob: Job? = null
     private var draftSaveJob: Job? = null
     private var searchJob: Job? = null
 
@@ -359,10 +364,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshThreads() {
+    fun refreshThreads(silent: Boolean = false, refreshDetail: Boolean = true) {
         val auth = _uiState.value.auth ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingList = true, errorMessage = null) }
+            if (!silent) {
+                _uiState.update { it.copy(isLoadingList = true, errorMessage = null) }
+            }
             runCatching {
                 BridgeApiClient.getThreads(
                     baseUrl = auth.baseUrl,
@@ -375,7 +382,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 store.saveCachedThreads(res.items)
                 InboxWidget.refreshAll(getApplication())
             }.onFailure { err ->
-                handleApiError(err, stopListLoading = true)
+                if (silent) {
+                    // 自動更新の失敗は画面に出さない（次の周期で取り直す）
+                    _uiState.update { it.copy(isLoadingList = false) }
+                } else {
+                    handleApiError(err, stopListLoading = true)
+                }
             }
         }
         viewModelScope.launch {
@@ -392,9 +404,36 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshLabels()
         val currentId = _uiState.value.selectedThreadId
-        if (currentId != null && currentId != NEW_SESSION_THREAD_ID && !currentId.startsWith("pending-new-")) {
+        // 返信ポーリング中に詳細を取り直すと楽観メッセージ/run状態が巻き戻るので触らない
+        val pollingOwnsDetail = replyPollJob?.isActive == true
+        if (
+            refreshDetail &&
+            !pollingOwnsDetail &&
+            currentId != null &&
+            currentId != NEW_SESSION_THREAD_ID &&
+            !currentId.startsWith("pending-new-")
+        ) {
             reloadSelectedThread(silent = true)
         }
+    }
+
+    /** 前面にいる間だけ一覧を静かに取り直す（開き直さないと更新されない問題の解消）。 */
+    fun startListAutoRefresh() {
+        if (listPollJob?.isActive == true) return
+        listPollJob = viewModelScope.launch {
+            while (true) {
+                delay(LIST_POLL_INTERVAL_MS)
+                if (_uiState.value.auth == null) continue
+                if (_uiState.value.isCreatingSession) continue
+                // 詳細は触らない（開いているスレッドのスクロール/読み込み済みページを巻き戻さない）
+                refreshThreads(silent = true, refreshDetail = false)
+            }
+        }
+    }
+
+    fun stopListAutoRefresh() {
+        listPollJob?.cancel()
+        listPollJob = null
     }
 
     fun reloadSelectedThread(silent: Boolean = false) {
@@ -563,19 +602,23 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     draftSaveJob?.cancel()
                     store.saveDrafts(_uiState.value.drafts)
                 }
-                // Fast initial polling so the real thread seamlessly replaces the placeholder
+                // 早めに実スレッドへ差し替えつつ、現れない間は諦めずに追い続ける
                 viewModelScope.launch {
                     val delays = longArrayOf(300L, 500L, 700L, 1000L, 1200L)
-                    repeat(25) { attempt ->
-                        delay(if (attempt < delays.size) delays[attempt] else 1500L)
+                    val deadline = System.currentTimeMillis() + NEW_SESSION_MATCH_MAX_MINUTES * 60_000L
+                    var attempt = 0
+                    while (System.currentTimeMillis() < deadline) {
+                        delay(if (attempt < delays.size) delays[attempt] else 2500L)
+                        attempt += 1
                         val currentAuth = _uiState.value.auth ?: return@launch
                         val res = runCatching {
                             BridgeApiClient.getThreads(
                                 baseUrl = currentAuth.baseUrl,
                                 accessToken = currentAuth.accessToken,
-                                limit = 100
+                                includeArchived = true,
+                                limit = 150
                             )
-                        }.getOrNull() ?: return@repeat
+                        }.getOrNull() ?: continue
 
                         _uiState.update { it.copy(threads = res.items) }
                         store.saveCachedThreads(res.items)
@@ -586,6 +629,9 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                             if (_uiState.value.selectedThreadId == pendingId) {
                                 selectThread(created.id)
                                 startReplyPolling(created.id, 0)
+                            } else {
+                                // 既に別画面へ移っていたら一覧だけ最新化して終わる
+                                refreshThreads()
                             }
                             return@launch
                         }
@@ -619,6 +665,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     totalMessageCount = 0
                 )
             }
+            // 一覧に戻った時点で最新化する（開き直さないと古いまま問題の解消）
+            refreshThreads()
             return
         }
         val auth = _uiState.value.auth ?: return

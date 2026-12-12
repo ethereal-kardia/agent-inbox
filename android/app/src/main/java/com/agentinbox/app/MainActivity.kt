@@ -288,10 +288,13 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppForegroundTracker.isForeground = true
+        // 前面にいる間は一覧を自動で追従させる（開き直さないと更新されない件）
+        viewModel.startListAutoRefresh()
     }
 
     override fun onStop() {
         AppForegroundTracker.isForeground = false
+        viewModel.stopListAutoRefresh()
         super.onStop()
     }
 
