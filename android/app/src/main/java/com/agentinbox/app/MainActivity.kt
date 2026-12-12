@@ -268,6 +268,8 @@ class MainActivity : ComponentActivity() {
         if (viewModel.uiState.value.auth != null) {
             viewModel.refreshThreads()
             viewModel.syncPreferencesFromServer()
+            // 前面復帰時にコンテキスト使用量を1回だけ更新する（B65）
+            viewModel.refreshContextUsage()
         }
     }
 

@@ -28,6 +28,7 @@ import com.agentinbox.app.data.ThreadExportResponse
 import com.agentinbox.app.data.ThreadMessage
 import com.agentinbox.app.data.ThreadStatePatch
 import com.agentinbox.app.data.ThreadRunStatus
+import com.agentinbox.app.data.ContextUsageResponse
 import com.agentinbox.app.data.ReplyRoute
 import com.agentinbox.app.data.ThreadQueueResponse
 import com.agentinbox.app.data.resolveReplyRoute
@@ -102,6 +103,7 @@ data class InboxUiState(
     val isCancelling: Boolean = false,
     val isRewinding: Boolean = false,
     val runStatus: ThreadRunStatus? = null,
+    val contextUsage: ContextUsageResponse? = null,
     val isCreatingSession: Boolean = false,
     val availableModels: Map<String, List<ModelOption>> = emptyMap(),
     val isLoadingModels: Boolean = false,
@@ -610,6 +612,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     selectedThreadId = null,
                     selectedDetail = null,
                     runStatus = null,
+                    contextUsage = null,
                     queue = null,
                     hasOlderMessages = false,
                     isLoadingOlderMessages = false,
@@ -626,6 +629,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 selectedThreadId = threadId,
                 isLoadingDetail = true,
                 queue = null,
+                // 別スレッドの使用量を出したままにしない（取得できるまでピルは非表示）
+                contextUsage = null,
                 hasOlderMessages = false,
                 isLoadingOlderMessages = false,
                 totalMessageCount = 0
@@ -1159,6 +1164,32 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * コンテキスト使用量を取り直す（表示専用。失敗しても画面は壊さず、古い値を残す）。
+     * 呼ぶのは「スレッドを開いた時 / 返信完了時 / cancel 成功直後 / run の running→false 遷移 / 前面復帰」だけ。
+     */
+    private fun refreshContextUsage(threadId: String) {
+        val auth = _uiState.value.auth ?: return
+        if (threadId.startsWith("pending-new-") || threadId == NEW_SESSION_THREAD_ID) return
+        viewModelScope.launch {
+            val usage = runCatching {
+                BridgeApiClient.getThreadContext(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId
+                )
+            }.getOrNull() ?: return@launch
+            if (_uiState.value.selectedThreadId != threadId) return@launch
+            _uiState.update { it.copy(contextUsage = usage) }
+        }
+    }
+
+    /** アプリ前面復帰時に、開いているスレッドの使用量を1回だけ更新する。 */
+    fun refreshContextUsage() {
+        val threadId = _uiState.value.selectedThreadId ?: return
+        refreshContextUsage(threadId)
+    }
+
     /** キューの残件数を取り直す（スレッドを開いた時・ポーリング外の更新用）。 */
     private fun refreshQueue(threadId: String) {
         val auth = _uiState.value.auth ?: return
@@ -1349,6 +1380,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 reloadSelectedThread(silent = true)
                 refreshThreads()
+                // cancel 成功直後（中断後は使用量も必ず変わる）
+                refreshContextUsage(threadId)
             }.onFailure { err ->
                 _uiState.update { it.copy(isCancelling = false) }
                 handleApiError(err)
@@ -1424,6 +1457,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }.getOrNull() ?: continue
 
+                val wasRunning = _uiState.value.runStatus?.running == true
                 if (_uiState.value.selectedThreadId == threadId) {
                     _uiState.update { state ->
                         val keepOptimistic = fetched.messages.size <= initialMessageCount
@@ -1444,12 +1478,18 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
 
                 val runningNow = run?.running ?: (fetched.status == "running")
                 val queuedNow = queue?.total ?: 0
+                // running が true→false に落ちた瞬間（exit_code=-15 の中断も含む）は使用量を取り直す
+                if (wasRunning && !runningNow) {
+                    refreshContextUsage(threadId)
+                }
                 // キューが残っていれば bridge が次を自動 dispatch するので監視を続ける
                 if (shouldKeepPolling(runningNow, queuedNow)) {
                     idleStreak = 0
                 } else {
                     idleStreak += 1
                     if (fetched.messages.size > initialMessageCount || idleStreak >= 3) {
+                        // 返信完了時
+                        refreshContextUsage(threadId)
                         refreshThreads()
                         return@launch
                     }
@@ -1463,6 +1503,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         if (detail.id.startsWith("pending-new-")) return
         // 積まれたままの指示は実行中でなくても表示したいので、開いた時点で残件数を取り直す
         refreshQueue(detail.id)
+        // スレッドを開いた時
+        refreshContextUsage(detail.id)
         if (detail.status == "running") {
             startReplyPolling(detail.id, detail.messages.size)
         }

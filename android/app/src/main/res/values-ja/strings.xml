@@ -53,6 +53,25 @@
     <!-- 一覧行バッジ（yolo 以外だけ出す短縮表記） -->
     <string name="exec_policy_badge_standard">制限</string>
     <string name="exec_policy_badge_readonly">読取専用</string>
+    <!-- コンテキスト使用量（B65） -->
+    <string name="context_used_unknown">使用量 不明</string>
+    <string name="context_limit_unknown">上限 不明</string>
+    <string name="context_sheet_title">コンテキスト内訳</string>
+    <string name="context_sheet_used">使用量</string>
+    <string name="context_sheet_limit">上限</string>
+    <string name="context_sheet_percent">使用率</string>
+    <string name="context_sheet_messages">メッセージ数</string>
+    <string name="context_sheet_input">累計 input</string>
+    <string name="context_sheet_output">累計 output</string>
+    <string name="context_sheet_cache_read">累計 cache read</string>
+    <string name="context_sheet_cost">概算コスト</string>
+    <string name="context_sheet_compactions">圧縮回数</string>
+    <string name="context_sheet_unavailable">API未提供</string>
+    <string name="context_source_estimated">推計</string>
+    <string name="context_source_unavailable">不明</string>
+    <string name="context_limit_source_model_table">モデル表</string>
+    <string name="context_limit_source_config">config.yaml</string>
+    <string name="context_limit_source_env">環境変数</string>
     <string name="new_session_workspace_hint">ワークスペースパス（任意）</string>
     <string name="start_session">開始</string>
     <string name="session_started">新規セッションを開始しました</string>

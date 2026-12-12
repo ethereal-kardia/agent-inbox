@@ -483,6 +483,25 @@ object BridgeApiClient {
         json.decodeFromString(ThreadRunStatus.serializer(), body)
     }
 
+    /**
+     * スレッドのコンテキスト使用量（bridge B64）。表示専用で、値はサーバーの実測/推計をそのまま出す。
+     */
+    suspend fun getThreadContext(
+        baseUrl: String,
+        accessToken: String,
+        threadId: String
+    ): ContextUsageResponse = withContext(Dispatchers.IO) {
+        val encodedId = URLEncoder.encode(threadId, "UTF-8")
+        val url = "${normalizeBaseUrl(baseUrl)}/api/v1/threads/$encodedId/context"
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val body = executeRequest(request)
+        json.decodeFromString(ContextUsageResponse.serializer(), body)
+    }
+
     suspend fun rewindThread(
         baseUrl: String,
         accessToken: String,

@@ -158,6 +158,7 @@ import com.agentinbox.app.data.UploadResponse
 import com.agentinbox.app.data.ThreadMessage
 import com.agentinbox.app.data.ThreadRunStatus
 import com.agentinbox.app.data.ThreadQueueItem
+import com.agentinbox.app.data.ContextUsageResponse
 import com.agentinbox.app.data.formatElapsed
 import com.agentinbox.app.data.isWorthShowing
 import com.agentinbox.app.data.liveElapsedSeconds
@@ -450,6 +451,7 @@ fun InboxScreen(
                                 queueItems = state.queue?.items.orEmpty(),
                                 cancellingQueueItemId = state.cancellingQueueItemId,
                                 onCancelQueueItem = onCancelQueueItem,
+                                contextUsage = state.contextUsage,
                                 onRewindMessage = onRewindMessage,
                                 onReload = onReloadThread,
                                 hasOlderMessages = state.hasOlderMessages,
@@ -544,6 +546,7 @@ fun InboxScreen(
                             queueItems = state.queue?.items.orEmpty(),
                             cancellingQueueItemId = state.cancellingQueueItemId,
                             onCancelQueueItem = onCancelQueueItem,
+                            contextUsage = state.contextUsage,
                             onRewindMessage = onRewindMessage,
                             onReload = onReloadThread,
                             hasOlderMessages = state.hasOlderMessages,
@@ -1263,6 +1266,7 @@ private fun ThreadDetailPane(
     queueItems: List<ThreadQueueItem> = emptyList(),
     cancellingQueueItemId: String? = null,
     onCancelQueueItem: (String) -> Unit = {},
+    contextUsage: ContextUsageResponse? = null,
     auth: AuthConfig?,
     modifier: Modifier = Modifier
 ) {
@@ -1752,6 +1756,7 @@ private fun ThreadDetailPane(
             queuedItems = queueItems,
             cancellingQueueItemId = cancellingQueueItemId,
             onCancelQueuedItem = onCancelQueueItem,
+            contextUsage = contextUsage,
             execPolicy = detail.execPolicy,
             // 楽観プレースホルダ（作成中）にはまだ PATCH できない
             onExecPolicyChange = if (detail.id.startsWith("pending-new-")) null else onExecPolicyChange,

@@ -67,6 +67,7 @@ import com.agentinbox.app.R
 import com.agentinbox.app.data.ReplyShortcut
 import com.agentinbox.app.data.EXEC_POLICY_YOLO
 import com.agentinbox.app.data.ThreadQueueItem
+import com.agentinbox.app.data.ContextUsageResponse
 import com.agentinbox.app.data.normalizeAgentName
 import com.agentinbox.app.data.queuePreview
 import com.agentinbox.app.data.ShortcutActionType
@@ -395,11 +396,16 @@ internal fun ChatInputBar(
     onRemoveAttachment: (String) -> Unit,
     queuedItems: List<ThreadQueueItem> = emptyList(),
     cancellingQueueItemId: String? = null,
-    onCancelQueuedItem: (String) -> Unit = {}
+    onCancelQueuedItem: (String) -> Unit = {},
+    contextUsage: ContextUsageResponse? = null
 ) {
     val clipboardManager = LocalClipboardManager.current
     var editingShortcut by remember { mutableStateOf<ReplyShortcut?>(null) }
     var isAddingShortcut by remember { mutableStateOf(false) }
+    var showContextSheet by remember { mutableStateOf(false) }
+    if (showContextSheet && contextUsage != null) {
+        ContextUsageSheet(usage = contextUsage, onDismiss = { showContextSheet = false })
+    }
 
     var replyFieldValue by remember(threadId) {
         mutableStateOf(
@@ -498,6 +504,14 @@ internal fun ChatInputBar(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            // コンテキスト使用量ピル（取得できている時だけ出す）。タップで内訳シート。
+            if (contextUsage != null) {
+                ContextUsagePill(
+                    usage = contextUsage,
+                    onClick = { showContextSheet = true }
+                )
+            }
+
             if (onExecPolicyChange != null) {
                 ExecPolicySelector(
                     selected = execPolicy,
