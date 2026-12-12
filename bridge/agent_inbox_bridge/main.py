@@ -673,7 +673,13 @@ def get_pair_web(request: Request):
 
 
 @app.post("/api/v1/pair/create", response_model=PairCreateResponse)
-def create_pair():
+def create_pair(request: Request):
+    # B60: ペアリングトークンの発行は /pair ページと同じIP制限をかける。
+    # 未認証の LAN 内ホストが自分でトークンを作って /pair/exchange で JWT を得る
+    # （＝自己ペアリング）経路を塞ぐ。トークン自体は 256bit / 300秒 / 単回使用。
+    client_ip = request.client.host if request.client else None
+    if not is_allowed_pair_ip(client_ip):
+        raise HTTPException(status_code=403, detail="Access restricted to Tailscale network and localhost")
     store = get_state_store()
     pair_token, expires_at = store.create_pair_token()
     host = os.environ.get("AGENT_INBOX_PUBLIC_HOST", socket.gethostname())
