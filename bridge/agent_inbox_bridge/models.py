@@ -379,6 +379,20 @@ class DeviceRevokeResponse(BaseModel):
     revoked_at: str
 
 
+class DevicePruneItem(BaseModel):
+    device_id: str
+    device_name: str
+    created_at: Optional[str] = None
+
+
+class DevicePruneResponse(BaseModel):
+    dry_run: bool
+    max_age_days: float
+    candidate_count: int
+    pruned_count: int
+    devices: list[DevicePruneItem] = []
+
+
 class UploadItem(BaseModel):
     filename: str
     path: str

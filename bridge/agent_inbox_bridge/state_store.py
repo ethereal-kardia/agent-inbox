@@ -166,13 +166,16 @@ class StateStore:
             now = time.time()
             with sqlite3.connect(self.db_path) as conn:
                 row = conn.execute(
-                    "SELECT revoked_at, last_seen_at FROM paired_devices WHERE device_id = ?",
+                    "SELECT revoked_at, last_seen_at, created_at FROM paired_devices WHERE device_id = ?",
                     (jti,),
                 ).fetchone()
                 if not row or row[0] is not None:
                     return None
-                last_seen = row[1]
-                if last_seen is None or (now - last_seen) >= 60:
+                last_seen, created_at = row[1], row[2]
+                # B63: 初回認証は必ず記録する（未使用端末の自動失効が実使用端末を巻き込まないように）。
+                # 2回目以降は書き込みを抑えるため60秒間隔。
+                first_use = last_seen is None or (created_at is not None and last_seen <= created_at)
+                if first_use or (last_seen is not None and now - last_seen >= 60):
                     conn.execute(
                         "UPDATE paired_devices SET last_seen_at = ? WHERE device_id = ?",
                         (now, jti),
@@ -489,6 +492,54 @@ class StateStore:
             "device_name": device_name,
             "revoked": True,
             "revoked_at": self._ts_to_iso(revoked_ts),
+        }
+
+    # B63: スモークや試行錯誤で作られた「一度も再訪されていない古い端末」を自動失効させる。
+    # 実使用端末は validate_jwt が初回認証時に必ず last_seen_at を進める（以降は60秒間隔）ので対象外。
+    # 判定は last_seen_at が created_at と完全一致（generate_jwt が同じ now を書く）に限定する。
+    DEVICE_PRUNE_MAX_AGE_DAYS = 7.0
+
+    def auto_prune_devices(
+        self,
+        max_age_days: float = DEVICE_PRUNE_MAX_AGE_DAYS,
+        dry_run: bool = False,
+    ) -> dict:
+        """未使用の古い端末を失効（revoked_at 設定）する。行は削除しない。"""
+        cutoff = time.time() - max_age_days * 86400
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT device_id, device_name, created_at FROM paired_devices
+                WHERE revoked_at IS NULL
+                  AND created_at IS NOT NULL
+                  AND created_at < ?
+                  AND (last_seen_at IS NULL OR last_seen_at = created_at)
+                ORDER BY created_at ASC
+                """,
+                (cutoff,),
+            ).fetchall()
+            candidates = [
+                {
+                    "device_id": device_id,
+                    "device_name": device_name,
+                    "created_at": self._ts_to_iso(created_at),
+                }
+                for device_id, device_name, created_at in rows
+            ]
+            pruned_count = 0
+            if candidates and not dry_run:
+                now = time.time()
+                conn.executemany(
+                    "UPDATE paired_devices SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL",
+                    [(now, c["device_id"]) for c in candidates],
+                )
+                pruned_count = len(candidates)
+        return {
+            "dry_run": dry_run,
+            "max_age_days": max_age_days,
+            "candidate_count": len(candidates),
+            "pruned_count": pruned_count,
+            "devices": candidates,
         }
 
     def get_health_metrics(self) -> dict:

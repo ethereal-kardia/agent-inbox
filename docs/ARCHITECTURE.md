@@ -77,6 +77,9 @@ flowchart TB
 - `GET /api/v1/threads/{id}/run`（実行中ジョブのライブ状態: `running` / `elapsed_seconds` / `exit_code` / ログ末尾 `tail`。未実行でも 200 + `running=false`）
 - `GET /api/v1/runs`（同時に走っている全実行の一覧。`since=<epoch>` / `finished_only=true` で終了 run の差分取得）
 - `GET /api/v1/threads/{id}/context`（コンテキスト使用量。上限と使用量は実測/推計の別を `*_source` で返す）
+- `GET /api/v1/devices`（ペアリング済み端末。返す前に未使用の古い端末を自動失効）
+- `POST /api/v1/devices/prune?max_age_days=7&dry_run=true`（未使用端末の手動失効。既定 dry_run）
+- `DELETE /api/v1/devices/{id}`（端末の失効）
 
 ## 実行権限ポリシー（exec_policy）
 
@@ -139,6 +142,24 @@ flowchart TB
 - 既知の限界: bridge を再起動すると `_last_runs` が消えるため、その間の終了 run は通知できない。
   Doze 中は定期ワーカーがメンテナンスウィンドウまで遅延する（watermark 差分なので取りこぼしはしない）。
   ポーリング間隔より短い run も差分APIで次回観測時に拾える（B57 実測は `docs/B57_NOTIFICATIONS_20261212.md`）。
+
+## 接続端末の自動失効（B63）
+
+`paired_devices` は `/api/v1/pair/exchange` のたびに1行増える。ブリッジのスモークや試行錯誤で
+`test-device` のような使い捨て端末が積み上がり、アプリの「接続端末」に数十件並ぶ事故が起きた。
+再発防止として `StateStore.auto_prune_devices(max_age_days=7, dry_run=False)` を用意し、
+
+- bridge 起動時（lifespan）と `GET /api/v1/devices` の前に自動実行する（環境変数での無効化はしない）
+- 対象は「`created_at` が7日以上前」かつ「`last_seen_at` が `created_at` と完全一致（一度も認証していない）」
+  の未失効端末だけ。実使用端末は認証のたびに `validate_jwt` が `last_seen_at` を進める（初回は必ず記録、
+  以降は60秒間隔）ので残る
+- 削除ではなく `revoked_at` を立てる（`include_revoked=true` で監査できる）。失効した端末の JWT は即401
+- 手動実行: `curl -X POST -H "Authorization: Bearer $TOKEN" '127.0.0.1:8765/api/v1/devices/prune?max_age_days=7&dry_run=false'`
+  （既定 `dry_run=true` で候補だけ返す）
+
+スモーク手順での後始末: `/api/v1/pair/exchange` で作った端末は、テスト終了時に
+`DELETE /api/v1/devices/{device_id}` で失効させること（7日待たずに一覧から消える）。
+隔離インスタンス（:8766, DBはコピー）でスモークする場合も、実DBへ向けた検証では必ずこの後始末を入れる。
 
 ## 運用とトラブルシューティング
 

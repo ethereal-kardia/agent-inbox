@@ -74,6 +74,7 @@ from .models import (
     UploadResponse,
     DeviceInfo,
     DeviceListResponse,
+    DevicePruneResponse,
     DeviceRevokeResponse,
     StateBackupImportRequest,
     StateBackupImportResponse,
@@ -110,6 +111,13 @@ async def lifespan(_app: FastAPI):
             RunQueue.recover_stale()
     except Exception as exc:  # 復元失敗で bridge 自体を起動不能にしない
         print(f"[run_queue] persistence attach failed: {exc}", flush=True)
+    # B63: 起動時に未使用の古い端末（スモーク等の残骸）を失効させる
+    try:
+        pruned = StateStore().auto_prune_devices()
+        if pruned["pruned_count"]:
+            print(f"[devices] auto-pruned {pruned['pruned_count']} unused devices", flush=True)
+    except Exception as exc:
+        print(f"[devices] auto prune failed: {exc}", flush=True)
     yield
 
 
@@ -1514,6 +1522,11 @@ def import_state_backup(
 @app.get("/api/v1/devices", response_model=DeviceListResponse)
 def list_devices(include_revoked: bool = False, auth=Depends(authenticate_user)):
     store = get_state_store()
+    # B63: 一覧を返す前に未使用の古い端末を失効させる（実使用端末は last_seen が進むので残る）
+    try:
+        store.auto_prune_devices()
+    except Exception as exc:
+        print(f"[devices] auto prune failed: {exc}", flush=True)
     current_jti = auth.get("jti") if isinstance(auth, dict) else None
     raw_devices = store.list_devices(include_revoked=include_revoked)
     items = [
@@ -1524,6 +1537,18 @@ def list_devices(include_revoked: bool = False, auth=Depends(authenticate_user))
         for d in raw_devices
     ]
     return DeviceListResponse(items=items, total=len(items))
+
+
+@app.post("/api/v1/devices/prune", response_model=DevicePruneResponse)
+def prune_devices(
+    max_age_days: float = Query(default=7.0, ge=0.0, le=3650.0),
+    dry_run: bool = True,
+    _auth=Depends(authenticate_user),
+):
+    # B63: 手動実行用。既定は dry_run=true（候補の確認だけ）。
+    store = get_state_store()
+    result = store.auto_prune_devices(max_age_days=max_age_days, dry_run=dry_run)
+    return DevicePruneResponse(**result)
 
 
 @app.delete("/api/v1/devices/{device_id}", response_model=DeviceRevokeResponse)
