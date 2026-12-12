@@ -1379,6 +1379,30 @@ class RunQueue:
             return lock
 
     @classmethod
+    def _current_thread(cls, thread: ThreadSummary) -> ThreadSummary:
+        """dispatch 直前に永続ストアの最新 exec_policy を反映する。
+
+        キュー項目は enqueue 時点の ThreadSummary を保持するが、積んだ後に
+        ポリシーを厳しく変更した場合は古い（緩い）ポリシーで走らせてはいけない。
+        実行中 run 終了後の自動 dispatch も bridge 再起動後の recovery も
+        ここを通るので、dispatch 時点の値を正とする（現在の値を読めないときだけ
+        スナップショットにフォールバックする）。
+        """
+        store = cls._store
+        if store is None:
+            return thread
+        try:
+            state = store.get_thread_state(thread.id)
+        except Exception:
+            return thread
+        if not state:
+            return thread
+        current = normalize_exec_policy(state.get("exec_policy"))
+        if current == thread.exec_policy:
+            return thread
+        return thread.model_copy(update={"exec_policy": current})
+
+    @classmethod
     def items(cls, thread_id: str) -> List[dict]:
         with cls._lock:
             entries = list(cls._items.get(thread_id) or [])
@@ -1456,7 +1480,7 @@ class RunQueue:
                     return None
                 item = entries[0]
             try:
-                pid = ReplyDispatcher.dispatch(item.thread, item.message)
+                pid = ReplyDispatcher.dispatch(cls._current_thread(item.thread), item.message)
             except Exception:
                 # 起動できない項目を残すと reaper のたびに再試行し続けるので捨てる
                 cls._drop(thread.id, item.id)
@@ -1477,7 +1501,7 @@ class RunQueue:
                 raise ThreadAlreadyRunningError(
                     "Thread is already running; enqueue with POST /api/v1/threads/{id}/queue"
                 )
-            return ReplyDispatcher.dispatch(thread, message)
+            return ReplyDispatcher.dispatch(cls._current_thread(thread), message)
 
     @classmethod
     def reset(cls) -> None:

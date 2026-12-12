@@ -92,7 +92,10 @@ flowchart TB
 - `PATCH /api/v1/threads/{id}/state` の `exec_policy`（不正値は 422）
 - `POST /api/v1/threads` の `exec_policy`（新規スレッドはIDが起動直後に未確定なので、
   `pending_exec_policies` に積み、最初の一覧取得時に agent+workspace で一度だけ紐付ける）
-- 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットする。
+- 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットするが、
+  キュー・再起動復元の dispatch は実行直前に `thread_states` の現在値を読み直す
+  （積んだ後に `readonly` へ変更したのに古い `yolo` で走る穴を塞ぐ。`RunQueue._current_thread`、2026-12-13 修正）。
+  現在値を読めないときだけスナップショットにフォールバックする。
 - `POST /api/v1/threads` の初回プロンプト（`ReplyDispatcher.create_session`）も同じ `resolve_exec_flags` を通す。
   以前は `--yolo` / `--auto` / `--dangerously-skip-permissions` 固定で、readonly/standard で作ったスレッドの
   「最初の1回」だけ全権限で走っていた（2026-12-13 修正）。dispatch ログには `create_session ... policy=<実効値>` を残す。

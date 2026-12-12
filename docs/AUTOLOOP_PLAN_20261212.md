@@ -120,6 +120,10 @@
 - [x] **B68 (bridge) 完了通知の再起動耐性（継続モードで発見）**: 終了 run がメモリ `_last_runs` だけだったため、
   bridge を再起動すると `GET /runs?finished_only=true&since=` が 0 件になり、再起動前の完了が永久に通知されなかった。
   `finished_runs` テーブル（スレッドごと直近1行）へ永続化し、起動時に復元する。pytest 追加＋実HTTPで再現/解消を実測。
+- [x] **B69 (bridge) キューの exec_policy を dispatch 時の最新値で解決（継続モードで発見）**: キュー項目は enqueue 時点の
+  ThreadSummary スナップショットで dispatch していたため、積んだ後に `readonly` へ変更しても古い `yolo` の argv で走った
+  （run 終了後の自動 dispatch・再起動復元も同じ）。`RunQueue._current_thread()` で dispatch 直前に `thread_states` を読み直す。
+  偽バイナリの実 argv で固定（`test_queue_policy_refresh.py` 3件）。
 
 ## 禁止事項（昨日の反省）
 
