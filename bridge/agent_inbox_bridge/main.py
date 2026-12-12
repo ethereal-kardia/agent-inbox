@@ -31,6 +31,7 @@ from .models import (
     AgentModelsResponse,
     BulkThreadStateRequest,
     BulkThreadStateResponse,
+    ContextUsageResponse,
     LabelDeleteResponse,
     LabelListResponse,
     LabelRenameRequest,
@@ -80,6 +81,7 @@ from .models import (
     ThreadStateBackupItem,
 )
 from .detector import detect_agents, get_enabled_agents
+from .context_usage import build_context_usage
 from .search_index import get_agy_search_index, normalize_text, parse_query_terms, search_threads
 from .state_store import EXEC_POLICIES, StateStore
 from .uploads import (
@@ -855,6 +857,22 @@ def get_thread_messages(
         offset=offset,
         has_more=has_more,
     )
+
+
+@app.get("/api/v1/threads/{thread_id}/context", response_model=ContextUsageResponse)
+def get_thread_context(
+    thread_id: str,
+    _auth=Depends(authenticate_user),
+):
+    """スレッドのコンテキスト使用量（上限・現在値・累計・使用率）を返す。
+
+    現在値は実測できるものだけを返し、推計値は used_tokens_source で明示する。
+    未知モデルの上限や agy の使用量は null（推測で埋めない）。
+    """
+    summary = _find_thread(thread_id)
+    if not summary:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    return build_context_usage(summary)
 
 
 def _safe_export_filename(thread_id: str, title: str) -> str:

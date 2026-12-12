@@ -76,7 +76,7 @@
 - [x] **B62 リリース（最優先・実機確認の前提）**: APK ビルド（versionCode 自動採番）→ push →
   GitHub Release（`android/release_github.sh`）→ 未認証DLと `sha256sum -c` で検証。
   完了時に 版番号 / 配信URL(Tailscale・LAN) / sha256 を PROGRESS.md に明記する（実機確認は人間がやるため）。
-- [ ] **B64 (bridge) コンテキスト使用量API**: `GET /api/v1/threads/{thread_id}/context` を追加。
+- [x] **B64 (bridge) コンテキスト使用量API**: `GET /api/v1/threads/{thread_id}/context` を追加。
   返す値: `{thread_id, agent, model, context_length, context_length_source, used_tokens, used_tokens_source,
   cumulative: {input_tokens, output_tokens, cache_read_tokens, estimated_cost_usd}, percent, message_count}`。
   - `context_length`（上限）: 既知モデル表 `MODEL_CONTEXT_LENGTHS`（deepseek/claude/gpt/qwen/GLM 系の主要モデル）→

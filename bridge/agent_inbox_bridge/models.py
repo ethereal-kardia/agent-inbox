@@ -36,6 +36,26 @@ class ThreadMessage(BaseModel):
 class ThreadDetail(ThreadSummary):
     messages: list[ThreadMessage]
 
+
+class ContextCumulative(BaseModel):
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    cache_read_tokens: Optional[int] = None
+    estimated_cost_usd: Optional[float] = None
+
+
+class ContextUsageResponse(BaseModel):
+    thread_id: str
+    agent: str
+    model: Optional[str] = None
+    context_length: Optional[int] = None
+    context_length_source: Optional[str] = None
+    used_tokens: Optional[int] = None
+    used_tokens_source: str
+    cumulative: ContextCumulative
+    percent: Optional[float] = None
+    message_count: int
+
 class ThreadMessagesResponse(BaseModel):
     thread_id: str
     items: list[ThreadMessage]
