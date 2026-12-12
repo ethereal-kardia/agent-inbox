@@ -102,7 +102,7 @@
 - [x] **B60 セキュリティ監査**: 認証必須エンドポイントの棚卸し（未認証で 200 を返すルートが無いこと）、
   ペアリングトークンのTTL・失効、`/pair` のIP制限、コマンドインジェクション（query-file 経由）をテストで固定。
   - 実施: docs/B60_SECURITY_AUDIT_20261213.md（43ルート中 認証36/公開7、`/pair/create` にIP制限を追加）
-- [ ] **B61 ドキュメント整備**: README/ARCHITECTURE に exec_policy・通知・キューの仕様を追記。運用（停止・再開・トラブル時）も書く。
+- [x] **B61 ドキュメント整備**: README/ARCHITECTURE に exec_policy・通知・キューの仕様を追記。運用（停止・再開・トラブル時）も書く。
 - [ ] **B63 端末一覧の掃除（再発防止）**: `/pair/exchange` のスモークで `test-device` 等が実DBに積み上がり、
   アプリの「接続端末」に47件並んだ（2026-12-13 手で削除済み）。対策:
   (1) bridge 起動時と `GET /api/v1/devices` 前に「作成から7日以上・last_seen が created_at と同じ（一度も再訪なし）」

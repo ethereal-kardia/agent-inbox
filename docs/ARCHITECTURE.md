@@ -70,11 +70,99 @@ flowchart TB
 - `POST /api/v1/pair/exchange`（QRコードのワンタイムトークンを長期セッションJWTに交換）
 - `GET /api/v1/threads`（フィルタ: `agent`, `status`, `q`, `unread_only`, `include_archived`, `limit`, `cursor`）
 - `GET /api/v1/threads/{id}`（スレッド詳細＋メッセージ一覧）
-- `PATCH /api/v1/threads/{id}/state`（`unread`, `starred`, `archived`, `labels` 更新）
+- `PATCH /api/v1/threads/{id}/state`（`unread`, `starred`, `archived`, `labels`, `exec_policy` 更新）
 - `POST /api/v1/threads/{id}/reply`（Phase 1後半〜2: メッセージ送信・再開）
+- `POST /api/v1/threads/{id}/queue` / `GET .../queue` / `DELETE .../queue/{item_id}`（実行中キュー）
 - `POST /api/v1/threads/{id}/cancel`（実行中エージェントの停止）
 - `GET /api/v1/threads/{id}/run`（実行中ジョブのライブ状態: `running` / `elapsed_seconds` / `exit_code` / ログ末尾 `tail`。未実行でも 200 + `running=false`）
-- `GET /api/v1/runs`（同時に走っている全実行の一覧）
+- `GET /api/v1/runs`（同時に走っている全実行の一覧。`since=<epoch>` / `finished_only=true` で終了 run の差分取得）
+- `GET /api/v1/threads/{id}/context`（コンテキスト使用量。上限と使用量は実測/推計の別を `*_source` で返す）
+
+## 実行権限ポリシー（exec_policy）
+
+`thread_states.exec_policy` に保存し、dispatch 時に実 argv へ解決する。値は `yolo` / `standard` / `readonly`
+（`bridge/agent_inbox_bridge/state_store.py` の `EXEC_POLICIES`）。未指定・不明値・空値は `yolo` に正規化する
+（既存スレッドの挙動を変えない）。DB に列が無い既存DBは起動時に `ALTER TABLE` で自動マイグレーションする。
+
+指定経路:
+
+- `PATCH /api/v1/threads/{id}/state` の `exec_policy`（不正値は 422）
+- `POST /api/v1/threads` の `exec_policy`（新規スレッドはIDが起動直後に未確定なので、
+  `pending_exec_policies` に積み、最初の一覧取得時に agent+workspace で一度だけ紐付ける）
+- 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットする。
+
+解決表（`adapters.py: resolve_exec_flags` の実装。実バイナリの `--help` で確認したフラグのみ使用）:
+
+| agent | 要求 | 実効 | 追加 argv | 備考 |
+|---|---|---|---|---|
+| hermes | yolo | yolo | `--yolo` | 従来どおり |
+| hermes | standard | standard | （なし） | `--yolo` を外す。承認ゲート（single-query 既定 deny）が危険操作を止める |
+| hermes | readonly | readonly | `-t web,search,vision,session_search,todo` | terminal/file 系ツールを与えない |
+| agy | yolo | yolo | `--dangerously-skip-permissions` | 従来どおり |
+| agy | standard | **readonly** | `--mode plan` | 破壊的コマンドだけを除くフラグが無いため降格。`policy_note` に理由を返す |
+| agy | readonly | readonly | `--mode plan` | |
+| opencode | yolo | yolo | `--auto` | 従来どおり |
+| opencode | standard | **readonly** | `--agent plan` | 同上（降格） |
+| opencode | readonly | readonly | `--agent plan` | |
+
+`POST /reply` のレスポンスには要求値 `requested_exec_policy`、実効値 `exec_policy`、降格理由 `policy_note` が入る。
+未知 agent は `yolo`（追加フラグなし）。
+
+## 実行中キュー
+
+- `POST /api/v1/threads/{id}/queue`（202）: 本文を積む。実行中 run が無ければその場で dispatch し
+  `status="dispatched"`、あれば `status="queued"` と `position` / `total` を返す。
+- `GET /api/v1/threads/{id}/queue`: `items`（`position` は1始まり）/ `total` / `running`。
+- `DELETE /api/v1/threads/{id}/queue/{item_id}`: 未 dispatch の1件だけ取り消す（実行中 run には影響しない）。
+  `removed=false` / `status="not_found"` は既に dispatch 済みか存在しない。
+- 空本文は 400、未知スレッドは 404、エージェントのバイナリが無い等の起動失敗は 503。
+- 順序は積んだ順（FIFO）。run 終了時に reaper が次を pump する。スレッド単位ロックで
+  「実行中判定 → spawn」を直列化し、reply 経由と競合しても二重起動しない。
+- 永続化: `run_queue` テーブル（`id`, `thread_id`, `message`, `created_at`, `thread_json`）。
+  積む時点のスレッド情報（workspace / exec_policy / external_id）を `thread_json` に保持する。
+  bridge 再起動時は `RunQueue.attach()` で復元し、`recover_stale()` が
+  「再起動を跨いで生きている PID は adopt（終了後に続行）／消えていればキュー先頭を再 dispatch」する。
+- dispatch に失敗した項目は再試行ループを避けるためキューから捨てる。
+
+## 完了通知（Android）
+
+- 権限: `POST_NOTIFICATIONS`（Android 13+）。チャンネルは「Agent runs」。
+- 取得API: `GET /api/v1/runs?finished_only=true&since=<epoch秒>&tail=1`。
+  bridge 側はメモリ上の `_last_runs`（スレッドごとの直近終了 run）を `finished_at > since` で絞るだけで、
+  DB・ログは増やさない。`finished_only=false`（既定）は実行中 run の一覧。
+- ポーリング: 待機時は WorkManager の定期ワーカー15分間隔。実行中 run を観測している間だけ
+  120秒後に単発ワーカーを積む（`ExistingWorkPolicy.REPLACE` で1本に集約、`Mutex` で直列化）。
+- 重複抑止: `thread_id + finished_at(ms)` を一意キーにし、watermark でも二重通知を防ぐ。
+  初回は `baselineSet` を永続化して通知せず基準合わせだけ行う（インストール直後の一斉通知を防ぐ）。
+- 抑制: アプリが前面、または画面点灯中（`PowerManager.isInteractive`）は通知しない。抑制時も watermark は前進する。
+- タップで該当スレッドを開く（PendingIntent）。設定画面でON/OFF。
+- 既知の限界: bridge を再起動すると `_last_runs` が消えるため、その間の終了 run は通知できない。
+  Doze 中は定期ワーカーがメンテナンスウィンドウまで遅延する（watermark 差分なので取りこぼしはしない）。
+  ポーリング間隔より短い run も差分APIで次回観測時に拾える（B57 実測は `docs/B57_NOTIFICATIONS_20261212.md`）。
+
+## 運用とトラブルシューティング
+
+サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。
+`ExecStart` は `bridge/.venv/bin/agent-inbox-bridge start --host 0.0.0.0 --port 8765 --no-qr`、
+ログは `/tmp/agent-inbox-bridge.log`、状態DBは `bridge/bridge_state.db`。
+
+| 症状 | 確認 | 対処 |
+|---|---|---|
+| アプリが繋がらない | `curl -w "%{http_code}" 127.0.0.1:8765/api/v1/health` | 000 なら `systemctl --user restart agent-inbox-bridge`。ログの bind エラー（ポート競合）を確認 |
+| 401 が返る | `Authorization: Bearer` の有無、端末の失効 | 再ペアリング（`agent-inbox-bridge pair` → QR読み取り）。`GET /api/v1/devices` で失効状態を確認 |
+| 返信が 503 | エージェントCLIのパス | `agent-inbox-bridge doctor` で検出状況を確認。`HERMES_BIN` 等の環境変数を確認 |
+| キューが進まない | `GET /threads/{id}/queue` の `running` | 実行中 run の終了待ち。`POST /threads/{id}/cancel` で止めると reaper が次を pump する |
+| 再起動後にキューが残っている | ログの `[run_queue]` | 仕様どおり。`recover_stale()` が先頭を再 dispatch する。意図しない項目は `DELETE .../queue/{item_id}` |
+| 通知が来ない | 設定のON/OFF、OSの通知権限、画面オン | 画面オフ＋アプリ背景で15分待つ。bridge再起動を跨いだ終了は通知対象外（既知の限界） |
+| 状態DBを壊した | — | サービス停止後、事前に backup API で取ったコピーを戻す。実DBを直接編集しない |
+
+バックアップ: python3 の sqlite backup API を使う（稼働中でも安全。`sqlite3` CLI はこのホストに未導入）:
+
+```bash
+python3 -c 'import sqlite3; s=sqlite3.connect("bridge/bridge_state.db"); d=sqlite3.connect("/path/to/backup.db"); s.backup(d); d.close(); s.close()'
+```
+
+テストは実DBを使わず、`AGENT_INBOX_STATE_DB` にコピーを指定した隔離インスタンス（別ポート）で行う。
 
 ## セキュリティ＆利用規約（ToS）絶対遵守ルール
 
