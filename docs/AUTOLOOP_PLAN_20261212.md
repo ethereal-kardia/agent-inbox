@@ -76,6 +76,24 @@
 - [ ] **B62 リリース（最優先・実機確認の前提）**: APK ビルド（versionCode 自動採番）→ push →
   GitHub Release（`android/release_github.sh`）→ 未認証DLと `sha256sum -c` で検証。
   完了時に 版番号 / 配信URL(Tailscale・LAN) / sha256 を PROGRESS.md に明記する（実機確認は人間がやるため）。
+- [ ] **B64 (bridge) コンテキスト使用量API**: `GET /api/v1/threads/{thread_id}/context` を追加。
+  返す値: `{thread_id, agent, model, context_length, context_length_source, used_tokens, used_tokens_source,
+  cumulative: {input_tokens, output_tokens, cache_read_tokens, estimated_cost_usd}, percent, message_count}`。
+  - `context_length`（上限）: 既知モデル表 `MODEL_CONTEXT_LENGTHS`（deepseek/claude/gpt/qwen/GLM 系の主要モデル）→
+    config.yaml の `model.context_length` → env `AGENT_INBOX_CONTEXT_OVERRIDES`(JSON) の順で解決。未知は `null`（でっち上げない）。
+  - `used_tokens`（現在値）: **実測できるものだけ実測**。
+    - hermes: セッションDB(`~/.hermes/state.db`, `HERMES_STATE_DB` で上書き可) の `sessions.input_tokens` 等は累計なので
+      `cumulative` に入れる。`messages.token_count` は実DBで全件NULL（2026-12-13 実測）なので当てにせず、
+      `active=1` の本文(`content`+`reasoning`)の文字数から推計する。式は ASCII と CJK を分けた近似で、コードにコメントで明記。
+      `used_tokens_source="estimated"` を必ず返す。
+    - opencode: `session.tokens_input` 等は累計 → `cumulative`。現在値はメッセージ本文から推計（同式）。
+    - agy: トークン列が存在しない → `used_tokens=null`, `used_tokens_source="unavailable"`。
+  - pytest: 未知モデルで `context_length=null` / agy で `used_tokens=null` / 推計式の単体（英日混在） / 認証必須 / DBが無い時 503 ではなく null 返し。
+- [ ] **B65 (android) コンテキスト表示**: スレッド詳細の入力バー上に `12.3k / 131k (9%)` のピル。
+  取得は「スレッドを開いた時」と「返信完了時」のみ（ポーリングしない）。
+  `used_tokens=null` の時は「上限 131k / 使用量 不明」と出す（推測値を出さない）。
+  80%超で橙、95%超で赤。タップで内訳シート（推計 or 実測の別、累計input/output/コスト、上限の出所、圧縮回数）。
+  strings.xml 日英、Compose プレビュー用のダミー値。
 - [x] **B59 一覧の性能実測**: 実DBコピー（317状態行/2384スレッド）で `GET /threads` の p50/p95 を計測し、
   ボトルネックを特定して改善。前後の数値を docs に残す。
   - 実施: docs/B59_THREADS_PERF_20261213.md（旧 p50 0.233–0.241s / p95 0.291–0.307s → 新 p50 0.151s / p95 0.176–0.178s）
