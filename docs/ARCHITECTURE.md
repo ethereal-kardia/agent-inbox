@@ -93,6 +93,9 @@ flowchart TB
 - `POST /api/v1/threads` の `exec_policy`（新規スレッドはIDが起動直後に未確定なので、
   `pending_exec_policies` に積み、最初の一覧取得時に agent+workspace で一度だけ紐付ける）
 - 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットする。
+- `POST /api/v1/threads` の初回プロンプト（`ReplyDispatcher.create_session`）も同じ `resolve_exec_flags` を通す。
+  以前は `--yolo` / `--auto` / `--dangerously-skip-permissions` 固定で、readonly/standard で作ったスレッドの
+  「最初の1回」だけ全権限で走っていた（2026-12-13 修正）。dispatch ログには `create_session ... policy=<実効値>` を残す。
 
 解決表（`adapters.py: resolve_exec_flags` の実装。実バイナリの `--help` で確認したフラグのみ使用）:
 

@@ -1076,10 +1076,15 @@ class ReplyDispatcher:
         model: Optional[str] = None,
         context_length: Optional[int] = None,
         reasoning_effort: Optional[str] = None,
+        exec_policy: Optional[str] = None,
     ) -> int:
         text = (prompt or "").strip()
         if not text:
             raise ValueError("Prompt must not be empty")
+
+        # 初回プロンプトにも reply と同じ exec_policy 解決を適用する（未指定は yolo）
+        effective_policy, policy_note, policy_flags = resolve_exec_flags(agent, exec_policy)
+
 
         model_clean = (model or "").strip()
         reasoning_clean = (reasoning_effort or "").strip().lower() if reasoning_effort is not None else ""
@@ -1114,7 +1119,6 @@ class ReplyDispatcher:
                 "--query-file",
                 temp_query_file,
                 "--oneshot",
-                "--yolo",
             ]
             if model_clean:
                 if model_clean.startswith("gemini/") or model_clean.startswith("google/"):
@@ -1142,7 +1146,7 @@ class ReplyDispatcher:
                 tf.write(text)
             extra_fp = open(temp_query_file, "rb")
             stdin_source = extra_fp
-            cmd = [bin_path, "run", "--auto"]
+            cmd = [bin_path, "run"]
             if model_clean:
                 cmd.extend(["-m", model_clean])
         elif agent == "agy":
@@ -1151,16 +1155,24 @@ class ReplyDispatcher:
                 raise FileNotFoundError("agy binary not found")
             cmd = [
                 bin_path,
-                "--dangerously-skip-permissions",
             ]
             if model_clean:
                 cmd.extend(["--model", model_clean])
+            cmd.extend(policy_flags)
             cmd.append(f"--print={text}")
         else:
             raise NotImplementedError(f"New session is not supported for agent: {agent}")
 
+        # hermes/opencode はここで policy フラグを足す（agy は --print の前に追加済み）
+        if agent != "agy":
+            cmd.extend(policy_flags)
+
         log_fp = open(log_path, "a", encoding="utf-8")
-        log_fp.write(f"\n--- [{datetime.now(timezone.utc).isoformat()}] create_session {agent} cwd={cwd} ---\n")
+        log_fp.write(
+            f"\n--- [{datetime.now(timezone.utc).isoformat()}] create_session {agent} "
+            f"cwd={cwd} policy={effective_policy}"
+            f"{' note=' + policy_note if policy_note else ''} ---\n"
+        )
         log_fp.flush()
 
         try:

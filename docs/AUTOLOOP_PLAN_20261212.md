@@ -110,6 +110,9 @@
   (2) `POST /api/v1/devices/prune?max_age_days=7&dry_run=true` を追加（手動実行用・既定 dry_run）。
   (3) pytest で「未使用の古い端末だけ消える／使われた端末は残る」を固定する。
   (4) スモーク手順（docs）に「終了時に `DELETE /api/v1/devices/{id}` で後始末」を明記する。
+- [x] **B66 (bridge) 初回プロンプトへのポリシー適用（継続モードで発見）**: `POST /api/v1/threads` の
+  `create_session` が `--yolo` / `--auto` / `--dangerously-skip-permissions` 固定で、readonly/standard で
+  作ったスレッドの初回だけ全権限で走っていた。`resolve_exec_flags` を通すよう修正し、偽バイナリで固定。
 
 ## 禁止事項（昨日の反省）
 

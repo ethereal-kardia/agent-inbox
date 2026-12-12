@@ -1246,6 +1246,7 @@ def create_thread(
             req.model,
             context_length=req.context_length,
             reasoning_effort=req.reasoning_effort,
+            exec_policy=req.exec_policy,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
