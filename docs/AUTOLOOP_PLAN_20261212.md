@@ -73,7 +73,7 @@
 - **B58 実端末E2E**: adb にデバイスが刺さっている事が前提。2026-12-12 21:23 に `adb devices` 0台で不成立（未接続）。
   再開条件: USB接続＋USBデバッグ許可、または端末画面でワイヤレスデバッグON＋ペアリング完了。
   内容: ポリシー選択→標準で返信→危険コマンドが拒否される / 完了通知が届く / キューに積んで順次実行される を実操作で確認し、スクショとログを docs に残す。
-- [ ] **B62 リリース（最優先・実機確認の前提）**: APK ビルド（versionCode 自動採番）→ push →
+- [x] **B62 リリース（最優先・実機確認の前提）**: APK ビルド（versionCode 自動採番）→ push →
   GitHub Release（`android/release_github.sh`）→ 未認証DLと `sha256sum -c` で検証。
   完了時に 版番号 / 配信URL(Tailscale・LAN) / sha256 を PROGRESS.md に明記する（実機確認は人間がやるため）。
 - [ ] **B64 (bridge) コンテキスト使用量API**: `GET /api/v1/threads/{thread_id}/context` を追加。
