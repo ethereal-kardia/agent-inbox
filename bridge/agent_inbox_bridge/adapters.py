@@ -431,38 +431,57 @@ class OpenCodeAdapter:
             ids = [str(r["id"]) for r in rows]
             placeholders = ",".join("?" for _ in ids)
 
-            roles: Dict[str, str] = {}
-            msg_counts: Dict[str, int] = {}
-            first_user: Dict[str, str] = {}
-            for m in conn.execute(
-                f"SELECT id, session_id, data FROM message WHERE session_id IN ({placeholders})",
-                ids,
-            ):
-                sid = str(m["session_id"])
-                msg_counts[sid] = msg_counts.get(sid, 0) + 1
-                roles[str(m["id"])] = str(OpenCodeAdapter._parse_json(m["data"]).get("role") or "")
+            # 全メッセージ/全パーツの JSON を Python で解析すると O(メッセージ数+パーツ数) の
+            # コストになるため、role/type/text の判定は SQLite の JSON1 に任せ、
+            # 必要な行（スレッドごとに最新の assistant テキスト・最古の user テキスト）だけを
+            # 取り出してからパースする。
+            role_expr = "json_extract(m.data, '$.role')"
+            msg_counts: Dict[str, int] = {
+                str(r["session_id"]): int(r["c"])
+                for r in conn.execute(
+                    f"SELECT session_id, COUNT(*) AS c FROM message WHERE session_id IN ({placeholders}) GROUP BY session_id",
+                    ids,
+                )
+            }
 
             last_text: Dict[str, str] = {}
+            first_user: Dict[str, str] = {}
             for p in conn.execute(
                 f"""
-                SELECT message_id, session_id, data FROM part
-                WHERE session_id IN ({placeholders})
-                ORDER BY time_created DESC
+                WITH ranked AS (
+                    SELECT
+                        p.session_id AS sid,
+                        p.data AS part_data,
+                        {role_expr} AS role,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY p.session_id, {role_expr}
+                            ORDER BY
+                                CASE WHEN {role_expr} = 'user' THEN p.time_created END ASC,
+                                CASE WHEN {role_expr} = 'assistant' THEN p.time_created END DESC
+                        ) AS rn
+                    FROM part p
+                    JOIN message m ON m.id = p.message_id
+                    WHERE p.session_id IN ({placeholders})
+                      AND json_valid(p.data)
+                      AND json_valid(m.data)
+                      AND json_extract(p.data, '$.type') = 'text'
+                      AND {role_expr} IN ('user', 'assistant')
+                      AND typeof(json_extract(p.data, '$.text')) = 'text'
+                      AND TRIM(json_extract(p.data, '$.text')) <> ''
+                )
+                SELECT sid, role, part_data FROM ranked WHERE rn = 1
                 """,
                 ids,
             ):
-                sid = str(p["session_id"])
-                data = OpenCodeAdapter._parse_json(p["data"])
-                if data.get("type") != "text":
-                    continue
-                text = OpenCodeAdapter._extract_text(data)
+                sid = str(p["sid"])
+                text = OpenCodeAdapter._extract_text(OpenCodeAdapter._parse_json(p["part_data"]))
                 if not text.strip():
                     continue
-                role = roles.get(str(p["message_id"]), "")
-                if role == "assistant" and sid not in last_text:
+                if p["role"] == "assistant":
+                    # 最新の assistant テキスト（スニペット用）
                     last_text[sid] = text
-                if role == "user":
-                    # time_created DESC 走査なので上書きし続けると最終的に最古の user 発話が残る
+                else:
+                    # 最古の user テキスト（タイトル未設定時のタイトル用）
                     first_user[sid] = text
         finally:
             conn.close()

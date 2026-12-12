@@ -160,6 +160,55 @@ def test_get_threads_reads_opencode_db(opencode_env):
     assert t.status == "idle"
 
 
+def test_get_threads_uses_earliest_user_text_for_title(opencode_env):
+    """タイトル未設定時は「最古の user テキスト」をタイトルに、スニペットは最新 assistant テキストにする。"""
+    conn = sqlite3.connect(str(opencode_env))
+    now_ms = int(time.time() * 1000)
+    conn.execute(
+        "INSERT INTO session (id, parent_id, directory, title, time_created, time_updated) "
+        "VALUES (?,?,?,?,?,?)",
+        ("ses_notitle", None, "/tmp/ws", "   ", now_ms - 30000, now_ms - 1000),
+    )
+    for mid, role, text, ts in [
+        ("msg_u_old", "user", "first question", now_ms - 30000),
+        ("msg_u_new", "user", "second question", now_ms - 20000),
+        ("msg_a_old", "assistant", "old answer", now_ms - 25000),
+        ("msg_a_new", "assistant", "newest answer", now_ms - 1000),
+    ]:
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?)",
+            (mid, "ses_notitle", ts, ts, json.dumps({"role": role})),
+        )
+        conn.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)",
+            (f"prt_{mid}", mid, "ses_notitle", ts, ts, json.dumps({"type": "text", "text": text})),
+        )
+    # 最新の assistant パーツが空文字なら、その前の非空パーツを使う（従来挙動の維持）
+    conn.execute(
+        "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?)",
+        ("msg_a_empty", "ses_notitle", now_ms - 500, now_ms - 500, json.dumps({"role": "assistant"})),
+    )
+    conn.execute(
+        "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)",
+        (
+            "prt_a_empty",
+            "msg_a_empty",
+            "ses_notitle",
+            now_ms - 500,
+            now_ms - 500,
+            json.dumps({"type": "text", "text": "   "}),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    threads = {t.external_id: t for t in OpenCodeAdapter.get_threads()}
+    t = threads["ses_notitle"]
+    assert t.title == "first question"
+    assert t.snippet == "newest answer"
+    assert t.message_count == 5
+
+
 def test_get_messages_maps_parts(opencode_env):
     messages = OpenCodeAdapter.get_messages("ses_main")
     roles = [m.role for m in messages]
