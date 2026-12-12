@@ -90,7 +90,9 @@
     - agy: トークン列が存在しない → `used_tokens=null`, `used_tokens_source="unavailable"`。
   - pytest: 未知モデルで `context_length=null` / agy で `used_tokens=null` / 推計式の単体（英日混在） / 認証必須 / DBが無い時 503 ではなく null 返し。
 - [ ] **B65 (android) コンテキスト表示**: スレッド詳細の入力バー上に `12.3k / 131k (9%)` のピル。
-  取得は「スレッドを開いた時」と「返信完了時」のみ（ポーリングしない）。
+  取得トリガー（この4つだけ・ポーリングはしない）:
+  (1) スレッドを開いた時 (2) 返信完了時 (3) **cancel 成功直後** (4) run status ポーリングで `running` が true→false に
+  遷移した時（`exit_code=-15` の中断も必ず拾う）。加えてアプリ前面復帰時に1回。
   `used_tokens=null` の時は「上限 131k / 使用量 不明」と出す（推測値を出さない）。
   80%超で橙、95%超で赤。タップで内訳シート（推計 or 実測の別、累計input/output/コスト、上限の出所、圧縮回数）。
   strings.xml 日英、Compose プレビュー用のダミー値。
