@@ -140,15 +140,19 @@ flowchart TB
 
 - 権限: `POST_NOTIFICATIONS`（Android 13+）。チャンネルは「Agent runs」。
 - 取得API: `GET /api/v1/runs?finished_only=true&since=<epoch秒>&tail=1`。
-  bridge 側はメモリ上の `_last_runs`（スレッドごとの直近終了 run）を `finished_at > since` で絞るだけで、
-  DB・ログは増やさない。`finished_only=false`（既定）は実行中 run の一覧。
+  bridge 側は `finished_runs` テーブル（スレッドごとの直近終了 run 1行）と、それを起動時に読み戻した
+  メモリ上の `_last_runs` を `finished_at > since` で絞る。`finished_only=false`（既定）は実行中 run の一覧。
+  B68: 以前はメモリのみで bridge 再起動で根拠が消えていたため、reaper が終了時に
+  `state_store.set_finished_run()` で永続化し、`ReplyDispatcher.attach_store()` が起動時に復元する
+  （再起動前の完了も次回ポーリングで通知される）。スレッドごとに1行なので増え続けない。
 - ポーリング: 待機時は WorkManager の定期ワーカー15分間隔。実行中 run を観測している間だけ
   120秒後に単発ワーカーを積む（`ExistingWorkPolicy.REPLACE` で1本に集約、`Mutex` で直列化）。
 - 重複抑止: `thread_id + finished_at(ms)` を一意キーにし、watermark でも二重通知を防ぐ。
   初回は `baselineSet` を永続化して通知せず基準合わせだけ行う（インストール直後の一斉通知を防ぐ）。
 - 抑制: アプリが前面、または画面点灯中（`PowerManager.isInteractive`）は通知しない。抑制時も watermark は前進する。
 - タップで該当スレッドを開く（PendingIntent）。設定画面でON/OFF。
-- 既知の限界: bridge を再起動すると `_last_runs` が消えるため、その間の終了 run は通知できない。
+- B68 で bridge 再起動を跨いだ終了 run も通知できるようになった（旧・既知の限界は解消）。
+  残る限界: bridge 再起動を跨い*で生き続けた* run（adopted）の終了は `_last_runs` に載らないため通知対象外。
   Doze 中は定期ワーカーがメンテナンスウィンドウまで遅延する（watermark 差分なので取りこぼしはしない）。
   ポーリング間隔より短い run も差分APIで次回観測時に拾える（B57 実測は `docs/B57_NOTIFICATIONS_20261212.md`）。
 
@@ -183,7 +187,7 @@ flowchart TB
 | 返信が 503 | エージェントCLIのパス | `agent-inbox-bridge doctor` で検出状況を確認。`HERMES_BIN` 等の環境変数を確認 |
 | キューが進まない | `GET /threads/{id}/queue` の `running` | 実行中 run の終了待ち。`POST /threads/{id}/cancel` で止めると reaper が次を pump する |
 | 再起動後にキューが残っている | ログの `[run_queue]` | 仕様どおり。`recover_stale()` が先頭を再 dispatch する。意図しない項目は `DELETE .../queue/{item_id}` |
-| 通知が来ない | 設定のON/OFF、OSの通知権限、画面オン | 画面オフ＋アプリ背景で15分待つ。bridge再起動を跨いだ終了は通知対象外（既知の限界） |
+| 通知が来ない | 設定のON/OFF、OSの通知権限、画面オン | 画面オフ＋アプリ背景で15分待つ。bridge再起動前の終了も B68 以降は通知対象（adopted run の終了のみ対象外） |
 | 状態DBを壊した | — | サービス停止後、事前に backup API で取ったコピーを戻す。実DBを直接編集しない |
 
 バックアップ: python3 の sqlite backup API を使う（稼働中でも安全。`sqlite3` CLI はこのホストに未導入）:

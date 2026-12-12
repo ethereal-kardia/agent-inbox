@@ -107,6 +107,21 @@ class StateStore:
                     started_at REAL NOT NULL
                 )
             ''')
+            # B68: 直近終了した run（スレッドごとに1行）。
+            # メモリ上の _last_runs だけだと bridge 再起動で完了通知の根拠が消え、
+            # 再起動前に終わった run が永久に通知されないため sqlite に残す。
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS finished_runs (
+                    thread_id TEXT PRIMARY KEY,
+                    agent TEXT,
+                    pid INTEGER,
+                    started_at REAL,
+                    finished_at REAL NOT NULL,
+                    exit_code INTEGER,
+                    log_path TEXT,
+                    cwd TEXT
+                )
+            ''')
             # Ensure jwt_secret exists
             cursor = conn.execute("SELECT value FROM config WHERE key = 'jwt_secret'")
             if not cursor.fetchone():
@@ -378,6 +393,62 @@ class StateStore:
                 "DELETE FROM active_runs WHERE thread_id = ? AND pid = ?",
                 (thread_id, int(pid)),
             )
+            return cursor.rowcount == 1
+
+    # B68: 直近終了 run の永続化（bridge 再起動後も完了通知の根拠を残す）
+
+    def set_finished_run(
+        self,
+        thread_id: str,
+        agent: str | None,
+        pid: int | None,
+        started_at: float | None,
+        finished_at: float,
+        exit_code: int | None,
+        log_path: str | None,
+        cwd: str | None,
+    ) -> None:
+        """スレッドごとの直近終了 run を1行だけ保存する（新しい run で上書き）。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO finished_runs "
+                "(thread_id, agent, pid, started_at, finished_at, exit_code, log_path, cwd) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    thread_id,
+                    agent,
+                    int(pid) if pid is not None else None,
+                    float(started_at) if started_at is not None else None,
+                    float(finished_at),
+                    int(exit_code) if exit_code is not None else None,
+                    log_path,
+                    cwd,
+                ),
+            )
+
+    def list_finished_runs(self) -> list[dict]:
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT thread_id, agent, pid, started_at, finished_at, exit_code, log_path, cwd "
+                "FROM finished_runs ORDER BY finished_at DESC"
+            ).fetchall()
+        return [
+            {
+                "thread_id": tid,
+                "agent": agent,
+                "pid": int(pid) if pid is not None else None,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "exit_code": int(exit_code) if exit_code is not None else None,
+                "log_path": log_path,
+                "cwd": cwd,
+            }
+            for tid, agent, pid, started_at, finished_at, exit_code, log_path, cwd in rows
+        ]
+
+    def delete_finished_run(self, thread_id: str) -> bool:
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute("DELETE FROM finished_runs WHERE thread_id = ?", (thread_id,))
             return cursor.rowcount == 1
 
     def list_pending_exec_policies(self) -> list[dict]:

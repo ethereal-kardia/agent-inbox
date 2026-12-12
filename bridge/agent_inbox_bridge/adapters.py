@@ -689,6 +689,24 @@ class RunRecord:
             return False
         return self.proc.poll() is None
 
+    @classmethod
+    def restore(cls, row: dict) -> "RunRecord":
+        """sqlite の finished_runs 行から終了済み run を復元する（proc は持たない）。"""
+        finished_at = float(row["finished_at"])
+        started_at = row.get("started_at")
+        record = cls(
+            thread_id=row["thread_id"],
+            agent=row.get("agent") or "",
+            pid=int(row["pid"]) if row.get("pid") is not None else 0,
+            started_at=float(started_at) if started_at is not None else finished_at,
+            log_path=row.get("log_path") or "",
+            cwd=row.get("cwd") or "",
+            proc=None,
+        )
+        record.finished_at = finished_at
+        record.exit_code = row.get("exit_code")
+        return record
+
     def to_dict(self, tail_lines: int = 8) -> dict:
         end = self.finished_at if self.finished_at is not None else time.time()
         return {
@@ -724,8 +742,26 @@ class ReplyDispatcher:
 
     @classmethod
     def attach_store(cls, store) -> None:
-        """実行中 run の pid を永続化するストアを接続する。"""
+        """実行中 run の pid と直近終了 run を永続化するストアを接続する。
+
+        B68: 終了 run も復元する。再起動で `_last_runs` が空になると
+        `/runs?finished_only=true` が何も返さず、再起動前に終わった run の
+        完了通知が永久に落ちるため（Android は watermark 以降だけを見る）。
+        """
         cls._store = store
+        try:
+            rows = store.list_finished_runs()
+        except Exception:
+            # 旧スキーマ等で読めなくても起動は止めない
+            return
+        with cls._lock:
+            for row in rows:
+                if row["thread_id"] in cls._last_runs:
+                    continue
+                try:
+                    cls._last_runs[row["thread_id"]] = RunRecord.restore(row)
+                except Exception:
+                    continue
 
     @classmethod
     def adopt_persisted_runs(cls, store) -> List[dict]:
@@ -1051,6 +1087,21 @@ class ReplyDispatcher:
                         # 終了後も「完了/失敗」を表示できるよう直近runとして保持
                         cls._last_runs[thread.id] = record
                         cls._runs.pop(thread.id, None)
+                # B68: 直近終了 run を sqlite にも残す（再起動後の完了通知を落とさない）
+                if record is not None and record.proc is proc and cls._store is not None:
+                    try:
+                        cls._store.set_finished_run(
+                            thread_id=record.thread_id,
+                            agent=record.agent,
+                            pid=record.pid,
+                            started_at=record.started_at,
+                            finished_at=record.finished_at,
+                            exit_code=record.exit_code,
+                            log_path=record.log_path,
+                            cwd=record.cwd,
+                        )
+                    except Exception:
+                        pass
                 # B55: 実行中 pid の永続行を掃除（新しい run の行は消さない）
                 if cls._store is not None:
                     try:

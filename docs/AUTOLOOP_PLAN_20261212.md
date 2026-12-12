@@ -117,6 +117,9 @@
   連投すると、先行 run が生きている間に2本目を spawn し、`_active_procs` が上書きされて先行 run を
   cancel できなくなっていた。`RunQueue.dispatch_now()` でスレッドロック内 `is_running` を確認し 409。
   キューは従来どおり 202 で積めることを pytest で固定。
+- [x] **B68 (bridge) 完了通知の再起動耐性（継続モードで発見）**: 終了 run がメモリ `_last_runs` だけだったため、
+  bridge を再起動すると `GET /runs?finished_only=true&since=` が 0 件になり、再起動前の完了が永久に通知されなかった。
+  `finished_runs` テーブル（スレッドごと直近1行）へ永続化し、起動時に復元する。pytest 追加＋実HTTPで再現/解消を実測。
 
 ## 禁止事項（昨日の反省）
 
