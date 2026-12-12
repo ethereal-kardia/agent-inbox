@@ -1241,6 +1241,15 @@ class QueueItem:
         }
 
 
+class ThreadAlreadyRunningError(Exception):
+    """同じスレッドで既に run が走っている時に、二重 dispatch を拒否するための例外。
+
+    1セッションに対して2プロセス走らせるとセッションDB/出力が壊れ、
+    先に走っていた run が _active_procs から外れて cancel できなくなる。
+    呼び出し側は 409 を返し、キュー投入(/queue)へ誘導する。
+    """
+
+
 class RunQueue:
     """スレッドごとの実行中キュー（sqlite 永続・bridge 再起動を跨いで残る）。
 
@@ -1406,9 +1415,17 @@ class RunQueue:
 
     @classmethod
     def dispatch_now(cls, thread: ThreadSummary, message: str) -> int:
-        """reply 用の即時 dispatch。pump と同じスレッドロックで直列化する。"""
+        """reply 用の即時 dispatch。pump と同じスレッドロックで直列化する。
+
+        実行中 run があるスレッドへの /reply は二重起動になるので拒否する
+        （呼び出し側でキュー投入へ誘導する）。
+        """
         lock = cls._thread_lock(thread.id)
         with lock:
+            if ReplyDispatcher.is_running(thread.id):
+                raise ThreadAlreadyRunningError(
+                    "Thread is already running; enqueue with POST /api/v1/threads/{id}/queue"
+                )
             return ReplyDispatcher.dispatch(thread, message)
 
     @classmethod

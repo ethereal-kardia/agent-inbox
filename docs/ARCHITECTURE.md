@@ -71,7 +71,7 @@ flowchart TB
 - `GET /api/v1/threads`（フィルタ: `agent`, `status`, `q`, `unread_only`, `include_archived`, `limit`, `cursor`）
 - `GET /api/v1/threads/{id}`（スレッド詳細＋メッセージ一覧）
 - `PATCH /api/v1/threads/{id}/state`（`unread`, `starred`, `archived`, `labels`, `exec_policy` 更新）
-- `POST /api/v1/threads/{id}/reply`（Phase 1後半〜2: メッセージ送信・再開）
+- `POST /api/v1/threads/{id}/reply`（Phase 1後半〜2: メッセージ送信・再開。実行中 run があるスレッドへは 409）
 - `POST /api/v1/threads/{id}/queue` / `GET .../queue` / `DELETE .../queue/{item_id}`（実行中キュー）
 - `POST /api/v1/threads/{id}/cancel`（実行中エージェントの停止）
 - `GET /api/v1/threads/{id}/run`（実行中ジョブのライブ状態: `running` / `elapsed_seconds` / `exit_code` / ログ末尾 `tail`。未実行でも 200 + `running=false`）
@@ -129,6 +129,12 @@ flowchart TB
   bridge 再起動時は `RunQueue.attach()` で復元し、`recover_stale()` が
   「再起動を跨いで生きている PID は adopt（終了後に続行）／消えていればキュー先頭を再 dispatch」する。
 - dispatch に失敗した項目は再試行ループを避けるためキューから捨てる。
+- 実行中 run があるスレッドへの `POST .../reply` は **409**（`detail` に `/queue` へ積むよう案内）。
+  `RunQueue.dispatch_now()` がスレッドロック内で `ReplyDispatcher.is_running()` を確認するため、
+  同じセッションに2プロセスを走らせてセッションDB/出力を壊したり、
+  先行 run が `_active_procs` から外れて cancel できなくなる事故を防ぐ。
+  Android 側は `status=="running"` / `runStatus.running` で `/queue` に振り分けるので通常は 409 にならない
+  （状態が古い端末からの連投だけがここで止まる）。
 
 ## 完了通知（Android）
 

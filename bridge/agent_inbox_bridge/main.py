@@ -23,6 +23,7 @@ from .adapters import (
     OpenCodeAdapter,
     ReplyDispatcher,
     RunQueue,
+    ThreadAlreadyRunningError,
     WorkspaceCatalog,
     parse_epoch,
 )
@@ -1006,6 +1007,8 @@ def reply_to_thread(
         raise HTTPException(status_code=400, detail="Reply message must not be empty")
     try:
         pid = RunQueue.dispatch_now(summary, message)
+    except ThreadAlreadyRunningError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except NotImplementedError as e:

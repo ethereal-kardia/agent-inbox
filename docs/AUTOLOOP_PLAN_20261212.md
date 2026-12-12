@@ -113,6 +113,10 @@
 - [x] **B66 (bridge) 初回プロンプトへのポリシー適用（継続モードで発見）**: `POST /api/v1/threads` の
   `create_session` が `--yolo` / `--auto` / `--dangerously-skip-permissions` 固定で、readonly/standard で
   作ったスレッドの初回だけ全権限で走っていた。`resolve_exec_flags` を通すよう修正し、偽バイナリで固定。
+- [x] **B67 (bridge) 実行中 reply の二重 dispatch 防止（継続モードで発見）**: 同じスレッドに `/reply` を
+  連投すると、先行 run が生きている間に2本目を spawn し、`_active_procs` が上書きされて先行 run を
+  cancel できなくなっていた。`RunQueue.dispatch_now()` でスレッドロック内 `is_running` を確認し 409。
+  キューは従来どおり 202 で積めることを pytest で固定。
 
 ## 禁止事項（昨日の反省）
 
