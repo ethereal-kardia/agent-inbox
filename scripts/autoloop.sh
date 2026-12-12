@@ -21,6 +21,7 @@ MAX_NO_COMMIT=3                                # コミット無しが3連続で
 
 mkdir -p "$LOOP"
 DEADLINE=$(( $(date +%s) + HOURS*3600 ))
+[ -f "$LOOP/deadline" ] && DEADLINE=$(cat "$LOOP/deadline")   # 既存の期限を尊重
 echo "$DEADLINE" > "$LOOP/deadline"
 echo "deadline=$(date -d "@$DEADLINE" '+%Y-%m-%d %H:%M ') model=$MODEL"
 
@@ -43,10 +44,29 @@ while :; do
   echo "$cycle" > "$LOOP/cycle"
   head_before=$(git -C "$REPO" rev-parse HEAD)
 
-  next_item=$(grep -m1 '^- \[ \] ' "$REPO/$PLAN" | sed 's/^- \[ \] //')
+  next_item=""
+  next_id=""
+  while IFS= read -r line; do
+    case "$line" in
+      "- [ ] "*) ;;
+      *) continue ;;
+    esac
+    item="${line#- \[ \] }"
+    id=$(printf '%s' "$item" | grep -oE 'B[0-9]+' | head -1)
+    if [ -n "$id" ] && [ -f "$LOOP/BLOCKED" ] && grep -qxF "$id" "$LOOP/BLOCKED"; then
+      continue   # 前提が揃わず失敗した項目はスキップ
+    fi
+    next_item="$item"; next_id="$id"; break
+  done < "$REPO/$PLAN"
+
   if [ -z "$next_item" ]; then
-    log "バックログが空。終了"
-    break
+    # バックログ完走後は「検証・品質モード」で期限まで回す（新機能追加は禁止）
+    next_item="**継続モード**: 明示バックログは完走済み。ミッション(N1通知/N2キュー/N3権限ポリシー)の範囲内で、
+      実測にもとづく弱点を1つ自分で選んで直す。必ず (a)現状の実測値 (b)原因 (c)修正 (d)修正後の実測値 を残す。
+      選べる種類は バグ修正 / テスト追加 / 性能改善 / セキュリティ / ドキュメント のみ。
+      新しいUI機能・新しいメタデータ機能の追加は禁止。PROGRESS.md の直近サイクルと同じ作業の繰り返しも禁止。
+      外部デバイス・実機・人手の操作が前提の作業は選ばない（このループは無人で走る）。"
+    log "バックログ空 → 継続モードで cycle $cycle 開始"
   fi
 
   cat > "$LOOP/prompt.md" <<EOF
@@ -82,8 +102,14 @@ EOF
 
   head_after=$(git -C "$REPO" rev-parse HEAD)
   if [ "$head_before" = "$head_after" ]; then
-    no_commit=$((no_commit+1))
-    log "cycle $cycle 終了 rc=$rc コミットなし (連続 $no_commit) — 詳細: $LOOP/cycle_${cycle}.log 末尾"
+    if [ -n "$next_id" ]; then
+      echo "$next_id" >> "$LOOP/BLOCKED"
+      log "cycle $cycle 終了 rc=$rc $next_id を BLOCKED に追加して次へ（前提が揃わない項目でループを止めない）"
+      no_commit=0
+    else
+      no_commit=$((no_commit+1))
+      log "cycle $cycle 終了 rc=$rc コミットなし (連続 $no_commit) — 詳細: $LOOP/cycle_${cycle}.log 末尾"
+    fi
     tail -n 15 "$LOOP/cycle_${cycle}.log" >> "$LOOP/PROGRESS.md"
   else
     no_commit=0
