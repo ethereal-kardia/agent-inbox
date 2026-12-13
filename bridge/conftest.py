@@ -19,6 +19,7 @@ def _reset_run_queue_state():
             ReplyDispatcher._created_claimed.clear()
             ReplyDispatcher._created_pid_thread.clear()
             ReplyDispatcher._created_pid_thread_ts.clear()
+            ReplyDispatcher._created_failed.clear()
 
     _clear()
     yield

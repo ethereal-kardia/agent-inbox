@@ -829,6 +829,9 @@ class ReplyDispatcher:
     # `_created_runs` は対応付け後に捨てるので、ここに残しておかないと後から引けない。
     _created_pid_thread: Dict[int, str] = {}
     _created_pid_thread_ts: Dict[int, float] = {}
+    # B96: セッションを作らずに終了した作成 run の pid（猶予後に `_created_runs` から
+    # 外した後も「失敗した作成」と判定できるように控える）。値は終了時刻。
+    _created_failed: Dict[int, float] = {}
     CREATED_RUN_BIND_TTL = 900.0
     # B93: 作成 run が「セッションを作らずに」終了した時、pending を捨てるまでの猶予。
     # CLI によってはセッション行を終了直前/直後に書くため、即座に捨てると policy が
@@ -1918,21 +1921,46 @@ class ReplyDispatcher:
             return int(pid) in cls._created_runs
 
     @classmethod
+    def _forget_failed_created_run(cls, rec: dict) -> None:
+        """猶予を過ぎてもセッションを作らなかった作成 run を追跡から外す（B96）。
+
+        外した pid は `_created_failed` に「終了時刻」で控える。単に
+        `_forget_created_run()` で消すと `created_run_finished_without_thread()` が
+        False に戻り、B93 の pending exec_policy 破棄判定が効かなくなる
+        （＝失敗した作成の readonly/standard が TTL まで残り、後続の無関係な
+        スレッドへ漏れる経路が復活する）。
+        """
+        pid = int(rec["pid"])
+        exited_at = rec.get("exited_at")
+        stamp = float(exited_at) if exited_at is not None else time.time()
+        now = time.time()
+        with cls._lock:
+            cls._created_failed[pid] = stamp
+            for key, ts in list(cls._created_failed.items()):
+                if now - ts > cls.CREATED_RUN_BIND_TTL:
+                    cls._created_failed.pop(key, None)
+        cls._forget_created_run(rec)
+
+    @classmethod
     def created_run_finished_without_thread(cls, pid: int) -> bool:
         """作成 run が「セッションを作らずに」終了したか（pending を捨てる判定）。
 
         猶予（`CREATED_RUN_UNBOUND_GRACE`）を置くのは、CLI によってはセッション行を
         終了直前/直後に書くため。即座に捨てると、正当なスレッドに policy が付かなくなる。
+        B96: 猶予を過ぎて追跡から外した pid も「失敗した作成」として True を返す。
         """
         pid = int(pid)
         with cls._lock:
             rec = cls._created_runs.get(pid)
-            if rec is None or rec.get("thread_id") is not None:
-                return False
-            exited_at = rec.get("exited_at")
-        if exited_at is None:
+            if rec is not None:
+                if rec.get("thread_id") is not None:
+                    return False
+                stamp = rec.get("exited_at")
+            else:
+                stamp = cls._created_failed.get(pid)
+        if stamp is None:
             return False
-        return (time.time() - float(exited_at)) >= cls._created_unbound_grace()
+        return (time.time() - float(stamp)) >= cls._created_unbound_grace()
 
     @classmethod
     def has_unbound_created_runs(cls) -> bool:
@@ -1942,7 +1970,43 @@ class ReplyDispatcher:
         呼び出し側は True の時だけ従来の全列挙経路へ落とす。
         """
         with cls._lock:
-            return any(r.get("thread_id") is None for r in cls._created_runs.values())
+            recs = list(cls._created_runs.values())
+        if not recs:
+            return False
+        for rec in recs:
+            if rec.get("thread_id") is not None:
+                continue
+            try:
+                finished_without_thread = cls.created_run_finished_without_thread(rec["pid"])
+            except Exception:
+                return True
+            if not finished_without_thread:
+                return True
+        return False
+
+    @classmethod
+    def _exited_without_thread_in_window(
+        cls, rec: dict, cands: List[ThreadSummary]
+    ) -> bool:
+        """終了済み rec が自分の稼働窓に新規スレッドを1本も生んでいないか（B96）。
+
+        `bind_created_runs` の 1:1 対応付けの母数から「セッションを作らなかった run」を
+        外すための判定。失敗した作成 run が未対応付けのまま残ると、次の成功した作成で
+        「rec 2 / 新規スレッド 1」になり束縛が起きない（`/runs` 0件・cancel 不可・
+        完了通知(N1)が落ちる・実行中の /reply が二重 spawn）。猶予(30s)を待たずに
+        即時のリトライでも束縛できるよう、開始-5秒〜終了+1秒の窓で候補を探す。
+        生きている rec は対象外（セッション行がまだ書かれていないだけかもしれない）。
+        """
+        exited_at = rec.get("exited_at")
+        if exited_at is None:
+            return False
+        lo = float(rec["started_at"]) - 5.0
+        hi = float(exited_at) + 1.0
+        for thread in cands:
+            ts = parse_epoch(thread.updated_at)
+            if lo <= ts <= hi:
+                return False
+        return True
 
     @classmethod
     def bind_created_runs(cls, threads: List[ThreadSummary]) -> None:
@@ -1958,6 +2022,16 @@ class ReplyDispatcher:
         now = time.time()
         with cls._lock:
             pending = [r for r in cls._created_runs.values() if r.get("thread_id") is None]
+        if not pending:
+            return
+        # B96: セッションを作らずに終了し猶予を過ぎた rec は母数から外して捨てる。
+        # 残すと「失敗1 + 成功1 = rec 2 / 新規スレッド 1」で数が合わず、成功した run が
+        # 未追跡のまま残る（/runs 0件・cancel 不可・完了通知(N1)が落ちる・
+        # 実行中の /reply が二重 spawn）。従来は TTL 900s まで残っていた。
+        for rec in list(pending):
+            if cls.created_run_finished_without_thread(rec["pid"]):
+                cls._forget_failed_created_run(rec)
+                pending.remove(rec)
         if not pending:
             return
         by_agent: Dict[str, List[dict]] = {}
@@ -1986,10 +2060,18 @@ class ReplyDispatcher:
                 t for t in cands
                 if parse_epoch(t.updated_at) >= recs[0]["started_at"] - 5.0
             ]
-            if len(cands) != len(recs):
+            # B96: 終了済みで自分の稼働窓に新規スレッドが1本も現れていない rec
+            # （＝セッションを作らなかった run）は母数から外す。猶予(30s)を待たずに
+            # 即時リトライでも数が合うようにする。生きている rec は対象外。
+            effective = [
+                r for r in recs if not cls._exited_without_thread_in_window(r, cands)
+            ]
+            if not effective:
+                continue
+            if len(cands) != len(effective):
                 continue
             cands.sort(key=lambda t: parse_epoch(t.updated_at))
-            for rec, thread in zip(recs, cands):
+            for rec, thread in zip(effective, cands):
                 if rec.get("explicit_workspace") and thread.workspace:
                     if os.path.expanduser(rec["cwd"]) != os.path.expanduser(thread.workspace):
                         continue
@@ -2156,6 +2238,8 @@ class ReplyDispatcher:
             }
             with cls._lock:
                 cls._created_runs[proc.pid] = created_rec
+                # B96: pid 再利用時に「過去の失敗」判定を引き継がない
+                cls._created_failed.pop(int(proc.pid), None)
 
         def _reap():
             try:

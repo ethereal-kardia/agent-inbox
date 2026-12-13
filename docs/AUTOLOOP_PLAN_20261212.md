@@ -279,6 +279,14 @@
   `exec_policy=yolo` に戻り、返信 argv が `--yolo`）。1文の UPSERT（指定列だけ更新）にして競合をなくす。
   戻り値も同一トランザクションで読み直す。pytest 4件（`test_thread_state_atomic.py`）。
 
+- [x] **B96 (bridge) 失敗した作成 run が後続の作成 run の追跡を潰す（継続モードで発見・N1/N3）**:
+  セッションを作らずに終了した作成 run（認証エラー・不正モデル等）は `_created_runs` に未対応付けのまま残り、
+  1:1 対応付けの母数に入り続けた。次の作成が成功すると「rec 2 / 新規スレッド 1」で数が合わず束縛されず、
+  `/runs` 0件・cancel 不可・完了通知(N1)が落ちる・実行中の `/reply` が 202（二重 spawn）が TTL 900s 続いた
+  （実測: 隔離 :8766 で retry run が running=false / finished_only 0件、`/threads/{id}` 104ms）。
+  猶予後に失敗 rec を捨て（`_created_failed` に pid を控えて B93 の pending 破棄判定は維持）、
+  対応付けの母数から「終了済みで稼働窓に新規スレッドが無い rec」を除外する。pytest 3件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

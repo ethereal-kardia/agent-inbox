@@ -238,6 +238,21 @@ flowchart TB
 - 初回 run の終了時も reaper がキューを pump するので、実行中に積んだ指示(N2)は止まらない。
 - 制約: スレッドIDはCLIが作るため、対応付けは「新規IDの1:1一致」というヒューリスティック。
   作成と同時に無関係な新規セッションが現れた場合は対応付けを見送る（誤った完了通知より未追跡を選ぶ）。
+- B96: 「セッションを作らずに終了した作成 run」が未対応付けのまま `_created_runs` に残り、
+  1:1 対応付けの母数を汚染していた。実測（隔離 :8766 / 実DBコピー1315セッション・偽hermes）:
+  失敗作成 → 3秒後に成功作成しても `GET /threads/{id}/run` は **running=false / pid=null**、
+  `GET /runs` は **total=0**、完了後も `finished_only` は **0件**（N1通知が落ちる）、
+  `/threads/{id}` は **104ms**（未解決 rec がある間は単票の高速経路 B91 が無効）だった。
+  対応:
+  (1) 猶予（`CREATED_RUN_UNBOUND_GRACE`）を過ぎてもセッションが現れない rec は
+      `_created_runs` から捨てる（`_forget_failed_created_run`）。捨てた pid は
+      `_created_failed` に終了時刻で控え、B93 の pending 破棄判定が引き続き True を返す。
+  (2) 対応付けの母数から「終了済みで、自分の稼働窓（開始-5s〜終了+1s）に新規スレッドが
+      1本も現れていない rec」を除く（生きている rec は対象外）。猶予中でも即時リトライの
+      成功 run が束縛される。
+  (3) `has_unbound_created_runs()` も (1)(2) の失敗 rec を数えない（高速経路が戻る）。
+  修正後の実測: 同手順で `/threads/{id}` **7.7ms**、retry run は **running=true / pid 一致 /
+  `/runs` total=1**、完了後 `finished_only` **1件**（N1通知が届く）。pytest 3件。
 
 ## 単票取得の高速経路（B91）
 
