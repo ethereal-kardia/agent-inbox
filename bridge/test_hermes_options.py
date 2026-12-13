@@ -1,4 +1,5 @@
 import json
+import time
 from test_bridge import _get_auth_headers, client  # noqa: F401
 
 
@@ -28,6 +29,16 @@ def test_hermes_models_include_hset_metadata(client, tmp_path, monkeypatch):  # 
     monkeypatch.setenv("HERMES_CONFIG_YAML", str(cfg_yaml))
     monkeypatch.setenv("HERMES_MODEL_CONTEXTS_JSON", str(ctx_json))
     monkeypatch.setenv("MODEL_REGISTRY_FILE", str(reg_sh))
+    # 上限は provider の /v1/models 実測から来る（ここでは取得結果だけを差し込む）
+    from agent_inbox_bridge import context_catalog
+
+    seed = tmp_path / "catalog.json"
+    seed.write_text(
+        json.dumps({"fetched_at": time.time(), "limits": {"gemini/gemini-3.8-flash": 1048576}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENT_INBOX_CONTEXT_CATALOG", str(seed))
+    context_catalog.reset_for_tests()
     ModelCatalog._cache.clear()
 
     headers = _get_auth_headers(client)
@@ -124,6 +135,16 @@ def test_hermes_deepseek_v4_offers_256k_and_1m(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("HERMES_CONFIG_YAML", str(cfg_yaml))
     monkeypatch.setenv("HERMES_MODEL_CONTEXTS_JSON", str(tmp_path / "none.json"))
+    # 上限の素の値は provider の /v1/models 実測（ここではその結果だけを差し込む）
+    from agent_inbox_bridge import context_catalog
+
+    seed = tmp_path / "catalog.json"
+    seed.write_text(
+        json.dumps({"fetched_at": time.time(), "limits": {"opencode-go/deepseek-v4.1-flash": 1000000}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENT_INBOX_CONTEXT_CATALOG", str(seed))
+    context_catalog.reset_for_tests()
 
     settings = read_hermes_settings()
     assert settings["model_overrides"] == {"deepseek-v4.1-flash": 262144}

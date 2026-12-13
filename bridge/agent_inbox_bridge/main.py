@@ -84,6 +84,7 @@ from .models import (
 )
 from .detector import detect_agents, get_enabled_agents
 from .context_usage import build_context_usage
+from . import context_catalog
 from .search_index import get_agy_search_index, normalize_text, parse_query_terms, search_threads
 from .state_store import EXEC_POLICIES, StateStore
 from .uploads import (
@@ -102,6 +103,8 @@ BRIDGE_STARTED_AT_ISO = datetime.fromtimestamp(BRIDGE_STARTED_AT, tz=timezone.ut
 async def lifespan(_app: FastAPI):
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         ModelCatalog.prewarm()
+        # 上限（context length）は provider の /v1/models 実測。起動時に温めておく
+        context_catalog.refresh_async()
     # B55: キューの永続化を接続し、再起動で取り残された実行中 run を拾い直す
     try:
         _queue_store = StateStore()

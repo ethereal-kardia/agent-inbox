@@ -109,6 +109,11 @@ def resolve_context_length(model: Optional[str]) -> Tuple[Optional[int], Optiona
         return config_ctx, "config"
 
     if model_limits.is_local(model):
+        # 1) vLLM /v1/models の実測（起動中のみ） → 2) recipe の max_model_len
+        # → 3) Hermes の probe キャッシュ。どれも無ければ「不明」。
+        live, src = model_limits.lookup_local(model)
+        if live:
+            return live, src
         recipe_ctx = _hermes_local_recipe_limit(model)
         if recipe_ctx:
             return recipe_ctx, "recipe"

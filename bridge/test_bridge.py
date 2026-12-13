@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from main import app
+from agent_inbox_bridge import context_catalog
 
 
 @pytest.fixture(scope="function")
@@ -121,6 +122,11 @@ def client(tmp_path, monkeypatch):
     # opencode は実機DB/バイナリに依存しないよう明示的に無効化する
     monkeypatch.setenv("OPENCODE_BIN", "")
     monkeypatch.setenv("OPENCODE_DB", str(tmp_path / "missing_opencode.db"))
+    # 実測カタログはネットワークに出さない（空 + fetched_at=now で更新も走らせない）
+    seed = tmp_path / "context_catalog.json"
+    seed.write_text(json.dumps({"fetched_at": time.time(), "limits": {}}), encoding="utf-8")
+    monkeypatch.setenv("AGENT_INBOX_CONTEXT_CATALOG", str(seed))
+    context_catalog.reset_for_tests()
 
     return TestClient(app)
 

@@ -267,22 +267,23 @@ def build_hermes_model_option(model_id: str, label: str, settings: Dict[str, obj
     deployed_limits: Dict[str, int] = settings.get("deployed_limits", {}) or {}  # type: ignore[assignment]
     global_reasoning = str(settings.get("global_reasoning") or "")
 
-    # モデルの素の上限（実測できるものだけ）。ローカルは recipe、リモートは provider 実測表。
+    # モデルの素の上限は実測だけ（数字はコードに置かない）。
+    # ローカル: vLLM /v1/models の max_model_len -> recipe -> Hermes の probe キャッシュ。
+    # リモート: provider の /v1/models（context_catalog）-> 情報なしなら安全側の既定。
     is_local_id = model_limits.is_local(model_id) or model_id in recipe_max_map
-    table_ctx, _table_src = model_limits.lookup(model_id)
+    UNKNOWN_MAX = 131072  # 情報が無いときの表示上限（モデルの事実ではなく安全側の既定）
 
-    if model_id in recipe_max_map:
-        # ローカル配備の max_model_len は実測値なので最優先
-        max_ctx = recipe_max_map[model_id]
-    elif is_local_id:
-        # recipe が auto/未整備のローカル配備は、Hermes が probe した実測キャッシュ -> 安全側
-        max_ctx = deployed_limits.get(_model_tail(model_id), 0) or 131072
-    elif table_ctx:
-        max_ctx = table_ctx
-    elif low.startswith("gemini/") or low.startswith("google/"):
-        max_ctx = 1048576
+    if is_local_id:
+        live_local, _ = model_limits.lookup_local(model_id)
+        if live_local:
+            max_ctx = live_local
+        elif model_id in recipe_max_map:
+            max_ctx = recipe_max_map[model_id]
+        else:
+            max_ctx = deployed_limits.get(_model_tail(model_id), 0) or UNKNOWN_MAX
     else:
-        max_ctx = 131072
+        table_ctx, _table_src = model_limits.lookup(model_id)
+        max_ctx = table_ctx or UNKNOWN_MAX
 
     overrides_ctx: Dict[str, int] = settings.get("model_overrides", {})  # type: ignore[assignment]
 

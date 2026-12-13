@@ -18,6 +18,15 @@ from test_bridge import _get_auth_headers, client  # noqa: F401
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_inbox_bridge.main as bridge_main  # noqa: E402
+from agent_inbox_bridge import context_catalog  # noqa: E402
+
+
+def _seed_catalog(tmp_path, monkeypatch, limits):
+    """provider の /v1/models を叩かずに、その取得結果だけを差し込む（数字は実測スナップショット）。"""
+    seed = tmp_path / "context_catalog_seed.json"
+    seed.write_text(json.dumps({"fetched_at": time.time(), "limits": limits}), encoding="utf-8")
+    monkeypatch.setenv("AGENT_INBOX_CONTEXT_CATALOG", str(seed))
+    context_catalog.reset_for_tests()
 from agent_inbox_bridge.context_usage import estimate_tokens  # noqa: E402
 from agent_inbox_bridge.models import ThreadSummary  # noqa: E402
 
@@ -98,6 +107,7 @@ def test_hermes_context_usage_estimated_and_cumulative(client, tmp_path, monkeyp
     monkeypatch.setenv("HERMES_STATE_DB", str(db))
     monkeypatch.setenv("HERMES_CONFIG_YAML", str(_make_empty_config(tmp_path)))
     monkeypatch.delenv("AGENT_INBOX_CONTEXT_OVERRIDES", raising=False)
+    _seed_catalog(tmp_path, monkeypatch, {"opencode-go/deepseek-v4.1-flash": 1000000})
 
     headers = _get_auth_headers(client)
     r = client.get("/api/v1/threads/hermes:hc1/context", headers=headers)
@@ -106,7 +116,7 @@ def test_hermes_context_usage_estimated_and_cumulative(client, tmp_path, monkeyp
     assert body["thread_id"] == "hermes:hc1"
     assert body["agent"] == "hermes"
     assert body["model"] == "deepseek-v4.1-flash"
-    # 既知モデル表（deepseek-v4 系 = 1M。opencode-go /v1/models の limit.context 実測値）
+    # opencode-go /v1/models の limit.context（実測カタログ）がそのまま出る
     assert body["context_length"] == 1000000
     assert body["context_length_source"] == "provider_catalog"
     # 4000/4 + 5 + reasoning 8/4=2 = 1007（inactive 8000文字は数えない）
@@ -320,14 +330,20 @@ def test_missing_db_returns_null_not_503(client, tmp_path, monkeypatch):
     assert body["cumulative"]["input_tokens"] is None
 
 
-def test_remote_limits_come_from_provider_catalog():
-    """リモートの上限は provider 実測表（openrouter/orpc の /v1/models）から引く。"""
+def test_remote_limits_come_from_provider_catalog(tmp_path, monkeypatch):
+    """リモートの上限は provider の /v1/models 実測カタログから引く（コードに数字を置かない）。"""
     from agent_inbox_bridge.context_usage import resolve_context_length
 
+    _seed_catalog(tmp_path, monkeypatch, {
+        "openrouter/z-ai/glm-5.2": 1048576,
+        "openrouter/deepseek/deepseek-v4-pro": 1048576,
+    })
     assert resolve_context_length("openrouter/z-ai/glm-5.2") == (1048576, "provider_catalog")
     assert resolve_context_length("deepseek/deepseek-v4-pro") == (1048576, "provider_catalog")
     assert resolve_context_length("glm-5.2") == (1048576, "provider_catalog")
-    # ローカル配備は provider 表を引かない（推測しない）
+    # カタログに無いモデルは推測しない
+    assert resolve_context_length("mystery-model-9000") == (None, None)
+    # ローカル配備は provider カタログを引かない（配備側の実測が根拠）
     assert resolve_context_length("vllm/glm-5.2") == (None, None)
 
 
@@ -346,5 +362,70 @@ def test_local_deployed_probe_used_when_recipe_unknown(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_CONTEXT_CACHE_YAML", str(cache))
     monkeypatch.setenv("HERMES_CONFIG_YAML", str(cfg))
     monkeypatch.delenv("AGENT_INBOX_CONTEXT_OVERRIDES", raising=False)
+    _seed_catalog(tmp_path, monkeypatch, {})
 
     assert resolve_context_length("vllm/deepseek-v4-flash-0731") == (500000, "deployed_probe")
+
+
+def test_catalog_parses_provider_payloads(tmp_path, monkeypatch):
+    """カタログは provider のレスポンス形から読む。数字はどこにも書かない。"""
+    payloads = {
+        "http://catalog.example/opencode/v1/models": {
+            "data": [{"id": "deepseek-v4.1-flash", "limit": {"context": 1000000, "output": 384000}}]
+        },
+        "https://openrouter.ai/api/v1/models": {
+            "data": [
+                {"id": "z-ai/glm-5.2", "context_length": 1048576},
+                {"id": "deepseek/deepseek-v4-pro", "context_length": 1048576},
+            ]
+        },
+        "https://generativelanguage.googleapis.com/v1beta/models?key=testkey": {
+            "models": [{"name": "models/gemini-3.8-flash", "inputTokenLimit": 1048576}]
+        },
+        "http://local.example:8080/v1/models": {
+            "data": [{"id": "glm-5.3-flash", "max_model_len": 524288}]
+        },
+    }
+    monkeypatch.setattr(
+        context_catalog, "_http_json", lambda url, headers=None: payloads.get(url)
+    )
+    monkeypatch.setattr(
+        context_catalog, "_hermes_env", lambda: {"OPENCODE_GO_API_KEY": "k", "GOOGLE_API_KEY": "testkey"}
+    )
+    monkeypatch.setattr(
+        context_catalog,
+        "_hermes_runtime",
+        lambda: {"provider": "opencode-go", "base_url": "http://catalog.example/opencode/v1"},
+    )
+    monkeypatch.setattr(
+        context_catalog, "_local_api_bases", lambda: {"vllm/glm-5.3-flash": "http://local.example:8080"}
+    )
+    monkeypatch.setenv("AGENT_INBOX_CONTEXT_CATALOG", str(tmp_path / "catalog.json"))
+    context_catalog.reset_for_tests()
+
+    limits = context_catalog._fetch_all()
+    assert limits == {
+        "opencode-go/deepseek-v4.1-flash": 1000000,
+        "openrouter/z-ai/glm-5.2": 1048576,
+        "openrouter/deepseek/deepseek-v4-pro": 1048576,
+        "gemini/gemini-3.8-flash": 1048576,
+        "vllm/glm-5.3-flash": 524288,
+    }
+
+
+def test_catalog_survives_provider_failure(tmp_path, monkeypatch):
+    """取れない provider があっても、取れた分だけで動く。"""
+    monkeypatch.setattr(
+        context_catalog,
+        "_http_json",
+        lambda url, headers=None: {"data": [{"id": "z-ai/glm-5.2", "context_length": 1048576}]}
+        if "openrouter" in url
+        else None,
+    )
+    monkeypatch.setattr(context_catalog, "_hermes_env", lambda: {})
+    monkeypatch.setattr(context_catalog, "_hermes_runtime", lambda: {})
+    monkeypatch.setattr(context_catalog, "_local_api_bases", lambda: {})
+    monkeypatch.setenv("AGENT_INBOX_CONTEXT_CATALOG", str(tmp_path / "catalog.json"))
+    context_catalog.reset_for_tests()
+
+    assert context_catalog._fetch_all() == {"openrouter/z-ai/glm-5.2": 1048576}
