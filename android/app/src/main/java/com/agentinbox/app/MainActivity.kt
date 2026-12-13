@@ -211,6 +211,7 @@ class MainActivity : ComponentActivity() {
                             onUpdateThreadLabels = { threadId, labels -> viewModel.updateThreadLabels(threadId, labels) },
                             onBulkMarkRead = { viewModel.bulkMarkRead(it) },
                             onBulkArchive = { viewModel.bulkArchive(it) },
+                            onListScroll = { index, offset -> viewModel.saveListScroll(index, offset) },
                             onExportThread = { threadId, includeThinking, includeTools, onExported ->
                                 viewModel.exportThread(threadId, includeThinking, includeTools, onExported)
                             },

@@ -66,6 +66,8 @@ class AppStore(private val context: Context) {
         private val KEY_RUN_WATCH_ACTIVE = stringPreferencesKey("run_watch_active_ids_json")
         private val KEY_RUN_WATCH_WATERMARK = longPreferencesKey("run_watch_watermark")
         private val KEY_RUN_WATCH_BASELINE = booleanPreferencesKey("run_watch_baseline_set")
+        private val KEY_LAST_THREAD_ID = stringPreferencesKey("last_thread_id")
+        private val KEY_LIST_SCROLL = stringPreferencesKey("inbox_list_scroll")
     }
 
     val authFlow: Flow<AuthConfig?> = dataStore.data.map { prefs ->
@@ -284,6 +286,34 @@ class AppStore(private val context: Context) {
         dataStore.edit { prefs ->
             prefs[KEY_SEARCH_HISTORY] = encoded
         }
+    }
+
+    /**
+     * 最後に開いていたスレッド。プロセス終了をまたいで再開位置を復元するために保存する。
+     * null を渡すとクリア（＝次回は一覧から）。
+     */
+    suspend fun saveLastThreadId(threadId: String?) {
+        dataStore.edit { prefs ->
+            if (threadId.isNullOrBlank()) prefs.remove(KEY_LAST_THREAD_ID) else prefs[KEY_LAST_THREAD_ID] = threadId
+        }
+    }
+
+    val lastThreadIdFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_LAST_THREAD_ID]?.takeIf { it.isNotBlank() }
+    }
+
+    /** 一覧のスクロール位置（firstVisibleItemIndex:offset）。"" なら未保存。 */
+    val listScrollFlow: Flow<Pair<Int, Int>?> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_LIST_SCROLL] ?: return@map null
+        val parts = raw.split(':')
+        if (parts.size != 2) return@map null
+        val index = parts[0].toIntOrNull() ?: return@map null
+        val offset = parts[1].toIntOrNull() ?: return@map null
+        index to offset
+    }
+
+    suspend fun saveListScroll(index: Int, offset: Int) {
+        dataStore.edit { prefs -> prefs[KEY_LIST_SCROLL] = "$index:$offset" }
     }
 
     suspend fun getCachedThreadsOnce(): List<ThreadSummary> = cachedThreadsFlow.first()

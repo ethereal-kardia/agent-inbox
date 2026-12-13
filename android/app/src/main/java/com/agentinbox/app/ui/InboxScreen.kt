@@ -126,7 +126,10 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -200,6 +203,7 @@ fun InboxScreen(
     onUpdateThreadLabels: (threadId: String, labels: List<String>) -> Unit = { _, _ -> },
     onBulkMarkRead: (List<String>) -> Unit,
     onBulkArchive: (List<String>) -> Unit,
+    onListScroll: (Int, Int) -> Unit = { _, _ -> },
     onExportThread: (threadId: String, includeThinking: Boolean, includeTools: Boolean, onExported: (ThreadExportResponse) -> Unit) -> Unit,
     onClearError: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -397,6 +401,7 @@ fun InboxScreen(
                                     onToggleArchive = handleToggleArchive,
                                     onBulkMarkRead = onBulkMarkRead,
                                     onBulkArchive = onBulkArchive,
+                                    onListScroll = onListScroll,
                                     modifier = Modifier.width(360.dp).fillMaxHeight()
                                 )
                                 VerticalDivider()
@@ -493,6 +498,7 @@ fun InboxScreen(
                             onToggleArchive = handleToggleArchive,
                             onBulkMarkRead = onBulkMarkRead,
                             onBulkArchive = onBulkArchive,
+                            onListScroll = onListScroll,
                             modifier = Modifier.fillMaxSize()
                         )
                         }
@@ -593,10 +599,30 @@ private fun ThreadListPane(
     onToggleArchive: (ThreadSummary) -> Unit,
     onBulkMarkRead: (List<String>) -> Unit,
     onBulkArchive: (List<String>) -> Unit,
+    onListScroll: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val visibleThreads = remember(state.threads, state.searchResults, state.searchQuery, state.filter, state.selectedLabel, state.selectedWorkspace, state.selectedAgent, state.sortOrder) {
         state.filteredThreads()
+    }
+    val listState = rememberLazyListState()
+    // 前回のスクロール位置へ一度だけ戻す（プロセス終了で LazyListState が消える対策）
+    var scrollRestoreApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(state.listScrollRestored, visibleThreads.isNotEmpty()) {
+        if (scrollRestoreApplied || !state.listScrollRestored) return@LaunchedEffect
+        if (visibleThreads.isEmpty()) return@LaunchedEffect
+        scrollRestoreApplied = true
+        if (state.listScrollIndex > 0 || state.listScrollOffset > 0) {
+            val target = state.listScrollIndex.coerceIn(0, visibleThreads.size - 1)
+            listState.scrollToItem(target, state.listScrollOffset)
+        }
+    }
+    // スクロールが止まってから位置を保存（毎フレーム書かない）
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .drop(1)
+            .debounce(700)
+            .collect { (index, offset) -> onListScroll(index, offset) }
     }
     val agentStats = remember(state.threads, state.filter) {
         computeAgentStats(state.threads, includeArchived = state.filter == InboxFilter.ARCHIVED)
@@ -866,7 +892,7 @@ private fun ThreadListPane(
                     }
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(visibleThreads, key = { "${it.id}_${it.archived}" }) { thread ->
                     val targetSwipeValue = if (thread.archived) {
                         SwipeToDismissBoxValue.EndToStart

@@ -57,10 +57,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -147,7 +149,11 @@ data class InboxUiState(
     val sortOrder: ThreadSortOrder = ThreadSortOrder.RECENT,
     val hasOlderMessages: Boolean = false,
     val isLoadingOlderMessages: Boolean = false,
-    val totalMessageCount: Int = 0
+    val totalMessageCount: Int = 0,
+    // 一覧のスクロール位置（プロセス再起動をまたいだ復元用）。restored=true になって初めて適用する
+    val listScrollIndex: Int = 0,
+    val listScrollOffset: Int = 0,
+    val listScrollRestored: Boolean = false
 ) {
     fun pendingAttachmentsFor(threadId: String?): List<UploadResponse> {
         return threadId?.let { draftAttachments[it] }.orEmpty()
@@ -219,8 +225,21 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     private var listPollJob: Job? = null
     private var draftSaveJob: Job? = null
     private var searchJob: Job? = null
+    private var listScrollSaveJob: Job? = null
+    private var lastThreadRestoreStarted = false
 
     init {
+        // 前回の一覧スクロール位置を復元（プロセス終了で LazyListState が消える対策）
+        viewModelScope.launch {
+            val pos = runCatching { store.listScrollFlow.first() }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    listScrollIndex = pos?.first ?: 0,
+                    listScrollOffset = pos?.second ?: 0,
+                    listScrollRestored = true
+                )
+            }
+        }
         viewModelScope.launch {
             val savedDrafts = store.draftsFlow.first()
             if (savedDrafts.isNotEmpty()) {
@@ -261,6 +280,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isInitializing = false, auth = auth) }
                 if (auth != null && wasNull) {
                     refreshThreads()
+                    restoreLastThread()
                     syncPreferencesFromServer()
                     loadModels("agy")
                     loadModels("hermes")
@@ -650,9 +670,39 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * アプリ起動時に、最後に開いていたスレッドへ戻す（プロセス終了で選択が消える対策）。
+     * 一覧がキャッシュ→サーバの順に埋まるのを最大15秒待ってから判定する。
+     */
+    private fun restoreLastThread() {
+        if (lastThreadRestoreStarted) return
+        lastThreadRestoreStarted = true
+        viewModelScope.launch {
+            val lastId = runCatching { store.lastThreadIdFlow.first() }.getOrNull() ?: return@launch
+            if (lastId == NEW_SESSION_THREAD_ID || lastId.startsWith("pending-new-")) return@launch
+            val appears = withTimeoutOrNull(15_000) {
+                _uiState.map { st -> st.threads.any { it.id == lastId && !it.archived } }.first { it }
+            } ?: false
+            if (!appears) return@launch
+            // 待っている間にユーザーが別スレッドを開いていたら邪魔しない
+            if (_uiState.value.selectedThreadId != null) return@launch
+            if (_uiState.value.auth == null) return@launch
+            selectThread(lastId)
+        }
+    }
+
+    /** 一覧のスクロール位置を保存（UI側でデバウンス済み）。 */
+    fun saveListScroll(index: Int, offset: Int) {
+        listScrollSaveJob?.cancel()
+        listScrollSaveJob = viewModelScope.launch {
+            runCatching { store.saveListScroll(index, offset) }
+        }
+    }
+
     fun selectThread(threadId: String?) {
         replyPollJob?.cancel()
         if (threadId == null) {
+            viewModelScope.launch { runCatching { store.saveLastThreadId(null) } }
             _uiState.update {
                 it.copy(
                     selectedThreadId = null,
@@ -670,6 +720,10 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val auth = _uiState.value.auth ?: return
+        if (threadId != NEW_SESSION_THREAD_ID && !threadId.startsWith("pending-new-")) {
+            // 次回起動時の再開位置として記憶（一覧に戻れば null でクリアされる）
+            viewModelScope.launch { runCatching { store.saveLastThreadId(threadId) } }
+        }
         val existingSummary = _uiState.value.threads.find { it.id == threadId }
             ?: _uiState.value.searchResults?.find { it.id == threadId }
         _uiState.update {
