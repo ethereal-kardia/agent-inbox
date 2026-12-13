@@ -303,12 +303,18 @@ def _load_raw_threads(enabled: set) -> list[ThreadSummary]:
 
 
 def _load_thread_messages(summary: ThreadSummary) -> list:
-    """スレッドの agent に応じてメッセージ取得先を切り替える。"""
+    """スレッドの agent に応じてメッセージ取得先を切り替える。
+
+    本文が空のメッセージ（Hermes のツール呼び出しラッパー等）は UI 上は空の
+    ボックスにしかならないので、表示・件数の両方から除外する。
+    """
     if summary.agent == "hermes":
-        return HermesAdapter.get_messages(summary.external_id)
-    if summary.agent == "opencode":
-        return OpenCodeAdapter.get_messages(summary.external_id)
-    return AgyAdapter.get_messages(summary.external_id)
+        messages = HermesAdapter.get_messages(summary.external_id)
+    elif summary.agent == "opencode":
+        messages = OpenCodeAdapter.get_messages(summary.external_id)
+    else:
+        messages = AgyAdapter.get_messages(summary.external_id)
+    return [m for m in messages if (m.content or "").strip()]
 
 
 def _remember_default_agent(agent: str) -> None:

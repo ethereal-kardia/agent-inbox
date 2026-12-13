@@ -117,6 +117,7 @@ class HermesAdapter:
                     s.last_activity_at, s.started_at, s.last_read_at,
                     s.message_count, s.ended_at, s.archived, s.pinned,
                     s.last_activity_description,
+                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND TRIM(COALESCE(m.content, '')) <> '') AS visible_message_count,
                     (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS first_user_msg,
                     (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role IN ('assistant', 'user') ORDER BY m.id DESC LIMIT 1) AS last_msg
                 FROM sessions s
@@ -144,7 +145,7 @@ class HermesAdapter:
                 if (row["ended_at"] is None and last_act and (now - float(last_act)) < 120)
                 else "idle"
             )
-            msg_count = int(row["message_count"] or 0)
+            msg_count = int(row["visible_message_count"] or 0)
             unread = (row["last_read_at"] is None) and (msg_count > 0)
             threads.append(
                 ThreadSummary(
