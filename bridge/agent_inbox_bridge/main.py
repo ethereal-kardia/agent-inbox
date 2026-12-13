@@ -1393,15 +1393,32 @@ def bulk_update_thread_state(
 ):
     _validate_snooze_until(req.patch.snooze_until)
     store = get_state_store()
-    updated_ids: list[str] = []
-    not_found_ids: list[str] = []
+    thread_ids: list[str] = []
     seen: set[str] = set()
     for raw_id in req.thread_ids:
-        tid = raw_id.strip()
+        tid = (raw_id or "").strip()
         if not tid or tid in seen:
             continue
         seen.add(tid)
-        if _find_thread(tid) is None:
+        thread_ids.append(tid)
+
+    # B81: 従来は id ごとに _find_thread() を呼んでいたが、_find_thread() は
+    # そのたびにエージェントの全スレッドを列挙する（実DB 2312件で実測 約47ms/件）。
+    # 一括更新で N 件渡すと N 回フルスキャンになり、20件で約1秒かかっていた。
+    # リクエストに現れる接頭辞のエージェントだけを1回ずつ列挙し、判定は集合で行う。
+    prefixes = {tid.split(":", 1)[0] for tid in thread_ids}
+    existing: set[str] = set()
+    if "hermes" in prefixes:
+        existing.update(t.id for t in HermesAdapter.get_threads())
+    if "agy" in prefixes:
+        existing.update(t.id for t in AgyAdapter.get_threads())
+    if "opencode" in prefixes:
+        existing.update(t.id for t in OpenCodeAdapter.get_threads())
+
+    updated_ids: list[str] = []
+    not_found_ids: list[str] = []
+    for tid in thread_ids:
+        if tid not in existing:
             not_found_ids.append(tid)
             continue
         store.update_thread_state(tid, req.patch)
