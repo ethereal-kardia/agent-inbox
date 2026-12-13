@@ -158,6 +158,13 @@
   `agy` / `opencode`、`*_BIN` の basename も可）であることを要求。判定不能は殺さず `[cancel] skip pid` を残す。
   偽バイナリ＋無関係プロセスの実プロセスで固定（`test_cancel_agent_scope.py` 5件）。
 
+- [x] **B77 (bridge) adopted run の cancel が SIGTERM 無視でスレッドを永久に詰まらせる（継続モードで発見）**:
+  B71 で spawn した run には `CANCEL_KILL_GRACE` 後の SIGKILL escalation があったが、再起動で引き継いだ
+  adopted run の分岐は SIGTERM を1回送るだけだった。TERM を無視する CLI では cancel が True を返しても
+  プロセスが生存し、`is_running` が True のまま＝reply 409・キュー停止。`_schedule_adopted_kill()` で
+  `_pid_alive` をポーリングし猶予後に SIGKILL（直前に B75 と同じ cmdline 再確認、非セッションリーダーには killpg しない）。
+  pytest 5件＋隔離 :8766 E2E（実DBコピー・再起動で adopt・cancel → 5.06s で死亡 → 次 reply 202）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

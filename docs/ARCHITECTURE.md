@@ -160,6 +160,8 @@ flowchart TB
   終了を観測してから外す。これにより cancel 直後の `/reply` は 409、キュー先頭の pump は待機になり、
   shutdown 中の CLI と同じセッションに2本目が重ならない。SIGTERM を無視する CLI は
   `CANCEL_KILL_GRACE`（既定5秒。2回目の cancel は即時）で SIGKILL するのでスレッドが詰まらない。
+  B77 以降は再起動を跨いだ adopted run にも同じ escalation が付く（spawn 済みは `proc.wait()`、
+  adopted は `_pid_alive` のポーリングで猶予後に SIGKILL。SIGKILL 直前は B75 と同じ cmdline 再確認）。
 - in-memory に proc が無い時の最後の手段は `pgrep -f <external_id>` だが、これは外部ID文字列を
   cmdline に含むだけの無関係なシェル（検証スクリプト・`opencode session delete <id>` 等）も拾う。
   B75 以降は `/proc/<pid>/cmdline` を読み、argv のどれかの basename が agent バイナリ名

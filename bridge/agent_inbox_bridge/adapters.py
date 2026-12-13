@@ -1053,6 +1053,50 @@ class ReplyDispatcher:
         threading.Thread(target=_escalate, daemon=True).start()
 
     @classmethod
+    def _schedule_adopted_kill(
+        cls, thread_id: str, pid: int, agent: str, external_id: str
+    ) -> None:
+        """B77: adopted run が SIGTERM を無視してもスレッドが詰まらないよう SIGKILL へ escalate。
+
+        再起動で引き継いだ run は `subprocess.Popen` を持たないため `proc.wait()` で
+        待てない。`_pid_alive` で猶予時間ポーリングし、生き残っていたら SIGKILL する。
+        B75 と同じく、pid 再利用で無関係なプロセスを殺さないよう SIGKILL 前に
+        cmdline がその agent の run らしいことを再確認する（不一致なら殺さない）。
+        """
+        grace = cls.CANCEL_KILL_GRACE
+
+        def _escalate():
+            end = time.time() + grace
+            while time.time() < end:
+                if not _pid_alive(pid):
+                    return  # 自力で終了した
+                time.sleep(0.2)
+            if not _pid_alive(pid):
+                return
+            if external_id and not cls._looks_like_agent_process(pid, agent, external_id):
+                print(
+                    f"[cancel] skip pid {pid}: cmdline is not a {agent} process",
+                    flush=True,
+                )
+                return
+            try:
+                # dispatch は start_new_session=True なので通常はセッションリーダー。
+                # 念のため非リーダーの pid では killpg しない（bridge 自身のグループを撃たない）。
+                if os.getsid(pid) == pid:
+                    os.killpg(pid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_escalate, daemon=True).start()
+
+    @classmethod
     def cancel(cls, thread: ThreadSummary) -> bool:
         cancelled = False
         # B71: ここで _active_procs から外さない。プロセスが実際に終了するまでは
@@ -1089,20 +1133,28 @@ class ReplyDispatcher:
         adopted = cls.adopted_pid(thread.id)
         if adopted is not None and _pid_alive(adopted):
             sig = signal.SIGKILL if already else signal.SIGTERM
+            adopted_termed = False
             try:
                 os.killpg(os.getpgid(adopted), sig)
                 cancelled = True
+                adopted_termed = True
             except ProcessLookupError:
                 pass
             except Exception:
                 try:
                     os.kill(adopted, sig)
                     cancelled = True
+                    adopted_termed = True
                 except Exception:
                     pass
-            if cancelled and not already:
+            if adopted_termed and not already:
                 with cls._lock:
                     cls._cancelling[thread.id] = time.time()
+                # B77: adopted run は reaper が無いので、SIGTERM を無視されると
+                # スレッドが永久に running のまま（reply 409・キュー停止）。猶予後に SIGKILL。
+                cls._schedule_adopted_kill(
+                    thread.id, adopted, thread.agent, thread.external_id or ""
+                )
 
         if not cancelled and thread.external_id:
             try:
