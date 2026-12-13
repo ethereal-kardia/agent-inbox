@@ -140,6 +140,10 @@
   watcher が居ないため、run が終わっても誰も pump せず項目が永久に残る（実測: 隔離bridge :8766 で
   `total=1` / `running=false` / 実行は1回のみ）。`pump()` が実行中判定した時点で adopted pid があれば
   `watch_adopted_run()` を登録し、watcher は `(thread_id, pid)` 単位で1本に集約する。pytest 5件。
+- [x] **B73 (bridge) キューの先頭が起動失敗すると後続が永久に止まる（継続モードで発見）**: `RunQueue.pump()` は
+  失敗項目を捨てたうえで例外を投げていたため、走っている run が無い瞬間は誰も pump を呼び直さず後続が残った
+  （実測: 隔離 :8766 で先頭 spawn 失敗 → `total=1` / `running=false` の孤児、後続は未実行）。失敗項目を捨てた後も
+  次の先頭を試すよう修正し、`POST /queue` の `status` は「今回積んだ項目が dispatch されたか」で判定する。pytest 5件。
 
 ## 禁止事項（昨日の反省）
 

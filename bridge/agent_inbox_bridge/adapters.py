@@ -1577,10 +1577,16 @@ class RunQueue:
 
     @classmethod
     def pump(cls, thread: ThreadSummary) -> Optional[int]:
-        """実行中でなければキューの先頭を1件 dispatch して pid を返す。
+        """実行中でなければキューの先頭から1件 dispatch して pid を返す。
 
         スレッドロックの中で「実行中判定 → dispatch」を行うので、
         reply 経由の dispatch と競合しても二重起動しない。
+
+        B73: 先頭項目の起動に失敗しても、その後ろの項目を試す。従来は失敗項目を
+        捨てて例外を投げていたため、そのスレッドに走っている run が無い状態では
+        誰も pump を呼び直さず、後続の項目が永久にキューに残っていた
+        （ユーザーの指示が「静かに消えたまま」止まる）。1項目につき試行は1回だけ
+        という従来方針は変えない（同じ失敗項目を reaper のたびに再試行しない）。
         """
         lock = cls._thread_lock(thread.id)
         with lock:
@@ -1595,19 +1601,30 @@ class RunQueue:
                         thread.id, adopted, on_exit=lambda: RunQueue.pump(thread)
                     )
                 return None
-            with cls._lock:
-                entries = cls._items.get(thread.id) or []
-                if not entries:
-                    return None
-                item = entries[0]
-            try:
-                pid = ReplyDispatcher.dispatch(cls._current_thread(item.thread), item.message)
-            except Exception:
-                # 起動できない項目を残すと reaper のたびに再試行し続けるので捨てる
+            last_error: Optional[Exception] = None
+            while True:
+                with cls._lock:
+                    entries = cls._items.get(thread.id) or []
+                    if not entries:
+                        # 全部試し終えた: 失敗が1件でもあれば呼び出し側へ伝える
+                        if last_error is not None:
+                            raise last_error
+                        return None
+                    item = entries[0]
+                try:
+                    pid = ReplyDispatcher.dispatch(cls._current_thread(item.thread), item.message)
+                except Exception as exc:
+                    # 起動できない項目を残すと reaper のたびに再試行し続けるので捨てる。
+                    # ただし後続の項目は止めない（B73）。
+                    cls._drop(thread.id, item.id)
+                    last_error = exc
+                    print(
+                        f"[run_queue] dropped item {item.id} on {thread.id}: {exc}",
+                        flush=True,
+                    )
+                    continue
                 cls._drop(thread.id, item.id)
-                raise
-            cls._drop(thread.id, item.id)
-            return pid
+                return pid
 
     @classmethod
     def dispatch_now(cls, thread: ThreadSummary, message: str) -> int:

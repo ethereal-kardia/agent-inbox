@@ -131,7 +131,14 @@ flowchart TB
   積む時点のスレッド情報（workspace / exec_policy / external_id）を `thread_json` に保持する。
   bridge 再起動時は `RunQueue.attach()` で復元し、`recover_stale()` が
   「再起動を跨いで生きている PID は adopt（終了後に続行）／消えていればキュー先頭を再 dispatch」する。
-- dispatch に失敗した項目は再試行ループを避けるためキューから捨てる。
+- dispatch に失敗した項目は再試行ループを避けるためキューから捨てる（1項目につき試行は1回だけ）。
+- B73: 先頭項目の起動に失敗しても、その後ろの項目は試す（`pump()` は失敗項目を捨てて次の先頭へ進む）。
+  以前は失敗項目を捨てたうえで例外を投げていたため、そのスレッドに走っている run が無い瞬間
+  （run 終了直後の reaper からの pump、再起動時の `recover_stale()`）は誰も pump を呼び直さず、
+  後続の指示が永久にキューに残った（隔離 :8766 の実測: 先頭 spawn 失敗で `total=1` の孤児が残存）。
+  捨てた項目は `[run_queue] dropped item <id> on <thread>: <error>` を stdout に残す。
+  なお `POST .../queue` の `status` は「今回積んだ項目が実際に dispatch されたか」で判定する
+  （先に残っていた項目が dispatch された場合は `status=\"queued\"` / `pid=null` を返す）。
 - B72: 再起動で引き継いだ（adopted）run が走っているスレッドに後から積んだ場合も、
   run 終了時にキューが続行する。`pump()` は「実行中なので dispatch しない」判定をした時点で
   adopted pid があれば `watch_adopted_run()` の watcher を必ず登録する

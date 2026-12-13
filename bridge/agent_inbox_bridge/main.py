@@ -1093,12 +1093,16 @@ def enqueue_thread_message(
     except FileNotFoundError as e:
         raise HTTPException(status_code=503, detail=str(e))
     total = RunQueue.count(thread_id)
+    # B73: pump は先頭から順に試すので、pid が返っても「今回積んだ項目」が走ったとは限らない
+    # （前に残っていた項目が先に dispatch されることがある）。実際にキューから消えたかで判定する。
+    still_queued = any(entry["id"] == item.id for entry in RunQueue.items(thread_id))
+    status = "dispatched" if (pid is not None and not still_queued) else "queued"
     return ThreadQueueAddResponse(
         thread_id=thread_id,
         item_id=item.id,
-        status="dispatched" if pid else "queued",
-        pid=pid,
-        position=0 if pid else total,
+        status=status,
+        pid=pid if status == "dispatched" else None,
+        position=0 if status == "dispatched" else total,
         total=total,
     )
 
