@@ -182,6 +182,13 @@
   `AGENT_INBOX_REWIND_WAIT_SEC` で短縮可）で実終了を待ち、猶予内に止まらなければ DB を触らず 409。
   pytest 4件＋隔離 :8766 E2E（実DBコピー・TERM無視の偽hermes 2s → rewind 2.10s / late 0件）。
 
+- [x] **B80 (bridge) adopted run の cancel が pid 再利用で無関係なプロセスを殺す（継続モードで発見）**:
+  bridge が SIGKILL されて `active_runs` 行だけ残り、その pid が再起動後に別プロセスへ再利用されると、
+  cancel の adopted 分岐が cmdline を確認せず `killpg` していた（実測: 睡眠プロセスが SIGTERM で死亡、
+  VERDICT: SCOPE-LEAK）。同時に `is_running` が永久に true になり reply 409・キュー停止もしていた。
+  B75 と同じ cmdline 基準（external_id + agent バイナリ名）を adopted 分岐にも適用し、不一致は
+  シグナルを送らず stale 行を捨てる。killpg はセッションリーダーの時だけ。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

@@ -1219,29 +1219,63 @@ class ReplyDispatcher:
         # 生存確認は is_running() / watcher が行い、死んだら掃除する。
         adopted = cls.adopted_pid(thread.id)
         if adopted is not None and _pid_alive(adopted):
-            sig = signal.SIGKILL if already else signal.SIGTERM
-            adopted_termed = False
-            try:
-                os.killpg(os.getpgid(adopted), sig)
-                cancelled = True
-                adopted_termed = True
-            except ProcessLookupError:
-                pass
-            except Exception:
+            # B80: active_runs の行は残るが pid が再利用されていることがある（bridge が
+            # SIGKILL され、run も同時に死んだ後の再起動など）。cmdline を確かめずに
+            # killpg すると無関係なプロセス（別セッションのシェル等）を殺す。B75 と同じ基準で
+            # 「external_id を持ち、argv に agent バイナリ名がある」ことを要求する。
+            cmdline = cls._process_cmdline(adopted)
+            if cmdline is None:
+                # /proc が読めない: 誤殺しない側に倒し、追跡は残す（二重 dispatch 防止は維持）
+                print(
+                    f"[cancel] skip pid {adopted}: cmdline unreadable",
+                    flush=True,
+                )
+            elif not cls._cmdline_matches_agent(cmdline, thread.agent, thread.external_id or ""):
+                # 別人の pid: 殺さず、この行は stale として捨てる（thread が永久に running で
+                # 詰まるのを防ぐ。reply 409 / キューの停止もこの行が原因）。
+                print(
+                    f"[cancel] skip pid {adopted}: cmdline is not a {thread.agent} process",
+                    flush=True,
+                )
+                with cls._lock:
+                    if cls._adopted.get(thread.id) == adopted:
+                        cls._adopted.pop(thread.id, None)
+                    cls._cancelling.pop(thread.id, None)
+                if cls._store is not None:
+                    try:
+                        cls._store.delete_active_run_if_pid(thread.id, adopted)
+                    except Exception:
+                        pass
+            else:
+                sig = signal.SIGKILL if already else signal.SIGTERM
+                adopted_termed = False
                 try:
-                    os.kill(adopted, sig)
+                    # dispatch は start_new_session=True なので通常はセッションリーダー。
+                    # 非リーダーの pid で killpg すると bridge 自身のグループを撃ちうるので、
+                    # B77 の escalation と同じくリーダーの時だけ killpg する。
+                    if os.getsid(adopted) == adopted:
+                        os.killpg(adopted, sig)
+                    else:
+                        os.kill(adopted, sig)
                     cancelled = True
                     adopted_termed = True
-                except Exception:
+                except ProcessLookupError:
                     pass
-            if adopted_termed and not already:
-                with cls._lock:
-                    cls._cancelling[thread.id] = time.time()
-                # B77: adopted run は reaper が無いので、SIGTERM を無視されると
-                # スレッドが永久に running のまま（reply 409・キュー停止）。猶予後に SIGKILL。
-                cls._schedule_adopted_kill(
-                    thread.id, adopted, thread.agent, thread.external_id or ""
-                )
+                except Exception:
+                    try:
+                        os.kill(adopted, sig)
+                        cancelled = True
+                        adopted_termed = True
+                    except Exception:
+                        pass
+                if adopted_termed and not already:
+                    with cls._lock:
+                        cls._cancelling[thread.id] = time.time()
+                    # B77: adopted run は reaper が無いので、SIGTERM を無視されると
+                    # スレッドが永久に running のまま（reply 409・キュー停止）。猶予後に SIGKILL。
+                    cls._schedule_adopted_kill(
+                        thread.id, adopted, thread.agent, thread.external_id or ""
+                    )
 
         if not cancelled and thread.external_id:
             try:
@@ -1301,21 +1335,28 @@ class ReplyDispatcher:
         return {n for n in names if n}
 
     @classmethod
-    def _looks_like_agent_process(cls, pid: int, agent: str, external_id: str) -> bool:
-        """pid の cmdline が「external_id を持つ agent の実行」に見えるか判定する。
-
-        B75: `pgrep -f <external_id>` は ID 文字列を含むだけの無関係なプロセスも返す。
-        argv のどれかの basename が agent バイナリ名（`hermes` / `hermes-inbox-shim` /
-        `agy` / `opencode` 等）であることを要求し、取りこぼしより誤殺を避ける。
-        判定できない（/proc が読めない）場合は False（殺さない）。
-        """
+    def _process_cmdline(cls, pid: int) -> Optional[List[str]]:
+        """pid の argv を読む（読めなければ None = 判定不能）。"""
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
                 raw = f.read()
         except Exception:
-            return False
+            return None
         args = [a.decode("utf-8", "replace") for a in raw.split(b"\x00") if a]
-        if not args or external_id not in " ".join(args):
+        return args or None
+
+    @classmethod
+    def _cmdline_matches_agent(cls, args: List[str], agent: str, external_id: str) -> bool:
+        """argv が「external_id を持つ agent の実行」に見えるか判定する（純関数）。
+
+        B75: `pgrep -f <external_id>` は ID 文字列を含むだけの無関係なプロセスも返す。
+        argv のどれかの basename が agent バイナリ名（`hermes` / `hermes-inbox-shim` /
+        `agy` / `opencode` 等）であることを要求し、取りこぼしより誤殺を避ける。
+        external_id が空の時は ID 一致を要求しない（バイナリ名だけで判定）。
+        """
+        if not args:
+            return False
+        if external_id and external_id not in " ".join(args):
             return False
         names = cls._agent_binary_names(agent)
         for arg in args:
@@ -1329,6 +1370,17 @@ class ReplyDispatcher:
                 if base.startswith(name + "-") or base.startswith(name + ".") or base.startswith(name + "_"):
                     return True
         return False
+
+    @classmethod
+    def _looks_like_agent_process(cls, pid: int, agent: str, external_id: str) -> bool:
+        """pid の cmdline が「external_id を持つ agent の実行」に見えるか判定する。
+
+        判定できない（/proc が読めない）場合は False（殺さない）。
+        """
+        args = cls._process_cmdline(pid)
+        if args is None:
+            return False
+        return cls._cmdline_matches_agent(args, agent, external_id)
 
     @classmethod
     def _resolve_bin(cls, env_key: str, default_name: str, fallback_path: str) -> Optional[str]:

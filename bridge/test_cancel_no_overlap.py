@@ -202,7 +202,12 @@ def test_cancel_adopted_run_blocks_dispatch_until_death(tmp_path, monkeypatch):
     """再起動で引き継いだ run も cancel 直後は実行中扱い（二重 dispatch させない）。"""
     import subprocess
 
-    proc = subprocess.Popen(["sleep", "1.5"], start_new_session=True)
+    # B80: adopted 分岐は cmdline が agent 実行らしい時だけシグナルを送るので、
+    # 偽 CLI は argv に agent 名と external_id を持つ形にする。
+    fake = tmp_path / "hermes"
+    fake.write_text("#!/bin/sh\nwhile :; do sleep 0.3; done\n")
+    fake.chmod(0o755)
+    proc = subprocess.Popen([str(fake), "chat", "--resume", "c71"], start_new_session=True)
     ReplyDispatcher._adopted[THREAD] = proc.pid
     try:
         assert ReplyDispatcher.is_running(THREAD) is True

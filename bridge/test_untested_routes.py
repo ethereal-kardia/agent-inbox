@@ -14,6 +14,7 @@ import hashlib
 import os
 import sqlite3
 import subprocess
+import tempfile
 import time
 
 import pytest
@@ -285,11 +286,17 @@ def test_cancel_thread_route(client, tmp_path, monkeypatch):
 def test_cancel_thread_route_kills_adopted_run(client):
     """bridge 再起動で引き継いだ run（_active_procs に無い）も /cancel で止まる。
 
-    argv に external_id を含まないプロセスを使うので、pgrep フォールバックではなく
-    adopted ブランチが効いていないと cancelled=False になる。
+    B80 以降 adopted 分岐は cmdline が「external_id を持つ agent 実行」に見える時だけ
+    シグナルを送るので、偽 CLI は argv に `hermes` と session id を持つ形にする
+    （in-memory の proc は持たないため、効くのは adopted ブランチ）。
     """
     headers = _get_auth_headers(client)
-    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    fake_dir = tempfile.mkdtemp(prefix="b56-fake-hermes-")
+    fake = os.path.join(fake_dir, "hermes")
+    with open(fake, "w") as f:
+        f.write("#!/bin/sh\nwhile :; do sleep 0.3; done\n")
+    os.chmod(fake, 0o755)
+    proc = subprocess.Popen([fake, "chat", "--resume", "h1"], start_new_session=True)
     ReplyDispatcher._adopted["hermes:h1"] = proc.pid
     try:
         assert ReplyDispatcher.is_running("hermes:h1") is True

@@ -167,6 +167,14 @@ flowchart TB
   B75 以降は `/proc/<pid>/cmdline` を読み、argv のどれかの basename が agent バイナリ名
   （`hermes` / `hermes-inbox-shim` / `agy` / `opencode`、`*_BIN` の basename も可）であることを
   要求する。判定できないプロセスは殺さず `[cancel] skip pid …` をログに残す（誤殺より取りこぼしを選ぶ）。
+- adopted run の cancel も cmdline を確認してから撃つ（B80）。`active_runs` の行は bridge が
+  SIGKILL されて run も同時に死んだ後に残り、その pid は再起動後に別プロセスへ再利用され得る。
+  その状態で「停止」を押すと無関係なプロセスを SIGTERM していた（実測: probe で睡眠プロセスが死亡）。
+  B80 以降は `_active_procs` に無い＝adopted 分岐でも B75 と同じ基準（external_id を argv に含み、
+  argv の basename が agent バイナリ名）を要求し、合わない場合はシグナルを送らず
+  `[cancel] skip pid <pid>` を記録して **stale 行（`_adopted` と `active_runs`）を捨てる**
+  （捨てないと `is_running` が永久に true になり reply 409 / キュー停止が続く）。
+  killpg は `os.getsid(pid) == pid`（セッションリーダー）の時だけで、非リーダーには `os.kill`。
 - rewind は「run が実際に終わってから」セッションDBを切り詰める（B79）。
   `POST .../rewind` は cancel を投げたあと `ReplyDispatcher.wait_until_stopped()`（`is_running` が
   false になるまで 0.1s 間隔でポーリング、既定 `CANCEL_KILL_GRACE`+3秒 =
@@ -258,7 +266,7 @@ flowchart TB
 | 再起動後にキューが残っている | ログの `[run_queue]` | 仕様どおり。`recover_stale()` が先頭を再 dispatch する。意図しない項目は `DELETE .../queue/{item_id}` |
 | 通知が来ない | 設定のON/OFF、OSの通知権限、画面オン | 画面オフ＋アプリ背景で15分待つ。bridge再起動前の終了・再起動を跨いで生き続けた run（adopted）の終了も B68/B74 以降は通知対象 |
 | 状態DBを壊した | — | サービス停止後、事前に backup API で取ったコピーを戻す。実DBを直接編集しない |
-| cancel したのに他のシェルが死ぬ | bridge ログの `[cancel] skip pid` | B75 以降は agent バイナリらしい argv を持つプロセスだけを止める。`skip` 行は「ID 文字列を含むだけの無関係プロセス」なので正常 |
+| cancel したのに他のシェルが死ぬ | bridge ログの `[cancel] skip pid` | B75/B80 以降は agent バイナリらしい argv を持つプロセスだけを止める。`skip` 行は「ID 文字列を含むだけの無関係プロセス、または pid 再利用率の別人」なので正常（adopted 行だった場合は stale として捨てる） |
 
 バックアップ: python3 の sqlite backup API を使う（稼働中でも安全。`sqlite3` CLI はこのホストに未導入）:
 
