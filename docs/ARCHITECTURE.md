@@ -132,6 +132,11 @@ flowchart TB
   bridge 再起動時は `RunQueue.attach()` で復元し、`recover_stale()` が
   「再起動を跨いで生きている PID は adopt（終了後に続行）／消えていればキュー先頭を再 dispatch」する。
 - dispatch に失敗した項目は再試行ループを避けるためキューから捨てる。
+- B72: 再起動で引き継いだ（adopted）run が走っているスレッドに後から積んだ場合も、
+  run 終了時にキューが続行する。`pump()` は「実行中なので dispatch しない」判定をした時点で
+  adopted pid があれば `watch_adopted_run()` の watcher を必ず登録する
+  （boot 時にキューが空だったスレッドには watcher が居ないため、これが無いと項目が永久に残る）。
+  watcher は `(thread_id, pid)` 単位で1本に集約するので `/queue` を連投してもスレッドは増えない。
 - 実行中 run があるスレッドへの `POST .../reply` は **409**（`detail` に `/queue` へ積むよう案内）。
   `RunQueue.dispatch_now()` がスレッドロック内で `ReplyDispatcher.is_running()` を確認するため、
   同じセッションに2プロセスを走らせてセッションDB/出力を壊したり、

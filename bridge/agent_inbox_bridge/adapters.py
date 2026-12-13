@@ -738,6 +738,8 @@ class ReplyDispatcher:
     _policy_info: Dict[str, dict] = {}
     # B55: 再起動前から生きている run の pid（thread_id -> pid）
     _adopted: Dict[str, int] = {}
+    # B72: 引き継いだ run の終了監視スレッドを二重に立てないための記録（thread_id -> pid）
+    _adopted_watchers: Dict[str, int] = {}
     # B70: 通知差分取得で返す終了 run 履歴の上限（DB 側はさらに pruning する）
     FINISHED_HISTORY_LIMIT = 500
     # B71: 実行中 run を cancel してから、実際にプロセスが終了するまでの間
@@ -795,20 +797,35 @@ class ReplyDispatcher:
 
     @classmethod
     def watch_adopted_run(cls, thread_id: str, pid: int, on_exit=None) -> None:
-        """引き継いだ run の終了を監視し、終わったら on_exit を呼ぶ（キューの続行用）。"""
+        """引き継いだ run の終了を監視し、終わったら on_exit を呼ぶ（キューの続行用）。
+
+        B72: 同じ (thread_id, pid) に対して watcher は1本だけ立てる。pump は
+        「adopted run が走っている」間ずっと呼ばれ得るので、毎回スレッドを
+        作ると /queue を連投したぶんだけ無駄に増える。
+        """
+        with cls._lock:
+            if cls._adopted_watchers.get(thread_id) == pid:
+                return
+            cls._adopted_watchers[thread_id] = pid
+
         def _watch():
-            while _pid_alive(pid):
-                time.sleep(1.0)
-            with cls._lock:
-                if cls._adopted.get(thread_id) == pid:
-                    cls._adopted.pop(thread_id, None)
-            if cls._store is not None:
-                cls._store.delete_active_run_if_pid(thread_id, pid)
-            if on_exit is not None:
-                try:
-                    on_exit()
-                except Exception:
-                    pass
+            try:
+                while _pid_alive(pid):
+                    time.sleep(1.0)
+                with cls._lock:
+                    if cls._adopted.get(thread_id) == pid:
+                        cls._adopted.pop(thread_id, None)
+                if cls._store is not None:
+                    cls._store.delete_active_run_if_pid(thread_id, pid)
+                if on_exit is not None:
+                    try:
+                        on_exit()
+                    except Exception:
+                        pass
+            finally:
+                with cls._lock:
+                    if cls._adopted_watchers.get(thread_id) == pid:
+                        cls._adopted_watchers.pop(thread_id, None)
 
         threading.Thread(target=_watch, daemon=True).start()
 
@@ -1568,6 +1585,15 @@ class RunQueue:
         lock = cls._thread_lock(thread.id)
         with lock:
             if ReplyDispatcher.is_running(thread.id):
+                # B72: 再起動で引き継いだ(adopted) run が走っている場合、boot 時にキューが
+                # 空だったスレッドには watcher が居ない。そのまま return すると run が
+                # 終わっても誰も pump せず、積んだ指示が永久にキューに残る。
+                # ここで watcher の存在を保証する（重複登録は watch_adopted_run 側で防ぐ）。
+                adopted = ReplyDispatcher.adopted_pid(thread.id)
+                if adopted is not None:
+                    ReplyDispatcher.watch_adopted_run(
+                        thread.id, adopted, on_exit=lambda: RunQueue.pump(thread)
+                    )
                 return None
             with cls._lock:
                 entries = cls._items.get(thread.id) or []

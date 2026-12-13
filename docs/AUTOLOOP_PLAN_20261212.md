@@ -135,6 +135,11 @@
   自動 dispatch）が走り、同一セッションに2プロセスが重なっていた（実測: cancel 直後の reply が 202、run が2.56秒重複）。
   cancel はシグナル送信のみ行い、reaper（`is_running` / `_adopted` 含む）がプロセス終了を観測してから外す。
   2回目 cancel は即 SIGKILL、`CANCEL_KILL_GRACE`(5s) で1回目から escalate（TERM 無視の CLI で詰まらない）。pytest 5件。
+- [x] **B72 (bridge) 再起動後に積んだキューが adopted run 終了で流れない（継続モードで発見）**: bridge 再起動で
+  引き継いだ（adopted）run が走っている間に `POST /queue` で積むと、boot 時にキューが空だったスレッドには
+  watcher が居ないため、run が終わっても誰も pump せず項目が永久に残る（実測: 隔離bridge :8766 で
+  `total=1` / `running=false` / 実行は1回のみ）。`pump()` が実行中判定した時点で adopted pid があれば
+  `watch_adopted_run()` を登録し、watcher は `(thread_id, pid)` 単位で1本に集約する。pytest 5件。
 
 ## 禁止事項（昨日の反省）
 
