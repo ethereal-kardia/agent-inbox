@@ -302,6 +302,11 @@ def _load_raw_threads(enabled: set) -> list[ThreadSummary]:
     except Exception:
         # 紐付け失敗で一覧取得自体を壊さない
         pass
+    # B90: 新規セッション作成の初回プロンプトを run として追跡対象に載せる
+    try:
+        ReplyDispatcher.bind_created_runs(raw_threads)
+    except Exception:
+        pass
     return raw_threads
 
 
@@ -394,6 +399,11 @@ def _find_thread(thread_id: str) -> Optional[ThreadSummary]:
         _bind_pending_exec_policies(get_state_store(), threads)
     except Exception:
         # 紐付け失敗で詳細/返信そのものを壊さない
+        pass
+    # B90: 新規セッション作成の初回プロンプトを run として追跡対象に載せる
+    try:
+        ReplyDispatcher.bind_created_runs(threads)
+    except Exception:
         pass
     for t in threads:
         if t.id == thread_id:

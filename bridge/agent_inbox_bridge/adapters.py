@@ -784,6 +784,15 @@ class ReplyDispatcher:
     _cancelling: Dict[str, float] = {}
     # SIGTERM を無視する CLI でも永久に詰まらないよう、この秒数後に SIGKILL へ escalate する
     CANCEL_KILL_GRACE = 5.0
+    # B90: `POST /threads` の初回プロンプト(create_session)は、その時点でスレッドIDが
+    # 存在しないため run として追跡されていなかった（/runs に出ない・cancel 不可・
+    # 完了通知が落ちる・実行中の /reply が同じセッションへ二重 spawn になる）。
+    # 作成直前にスレッド一覧を控え、次の一覧で「新しく現れたスレッド」と1:1対応付けして
+    # 通常の run と同じ構造（_active_procs / _runs / active_runs）に載せる。
+    _created_runs: Dict[int, dict] = {}
+    # 既に作成 run と結び付けたスレッドID（同じスレッドへ別 run を二重対応付けしない）
+    _created_claimed: Dict[str, float] = {}
+    CREATED_RUN_BIND_TTL = 900.0
     _store = None
 
     @classmethod
@@ -1640,6 +1649,204 @@ class ReplyDispatcher:
         threading.Thread(target=_reap, daemon=True).start()
         return proc.pid
 
+    # ---- B90: 新規セッション作成の初回プロンプトを run として追跡する ----
+
+    @staticmethod
+    def _agent_threads(agent: str) -> Optional[List[ThreadSummary]]:
+        """エージェントのスレッド一覧（失敗したら None）。"""
+        try:
+            if agent == "hermes":
+                return HermesAdapter.get_threads()
+            if agent == "agy":
+                return AgyAdapter.get_threads()
+            if agent == "opencode":
+                return OpenCodeAdapter.get_threads()
+        except Exception:
+            return None
+        return None
+
+    @classmethod
+    def _forget_created_run(cls, rec: dict) -> None:
+        pid = int(rec["pid"])
+        with cls._lock:
+            if cls._created_runs.get(pid) is rec:
+                cls._created_runs.pop(pid, None)
+
+    @staticmethod
+    def _proc_exit_code(proc) -> Optional[int]:
+        """Popen 互換オブジェクトの終了コード（テスト用スタブでも壊れないように）。"""
+        return getattr(proc, "returncode", None)
+
+    @classmethod
+    def _store_finished_run(cls, run: RunRecord) -> None:
+        """終了した run を sqlite に残す（再起動後の完了通知の根拠）。"""
+        if cls._store is None or run.finished_at is None:
+            return
+        try:
+            cls._store.set_finished_run(
+                thread_id=run.thread_id,
+                agent=run.agent,
+                pid=run.pid,
+                started_at=run.started_at,
+                finished_at=run.finished_at,
+                exit_code=run.exit_code,
+                log_path=run.log_path,
+                cwd=run.cwd,
+            )
+            cls._store.set_finished_run_history(
+                thread_id=run.thread_id,
+                agent=run.agent,
+                pid=run.pid,
+                started_at=run.started_at,
+                finished_at=run.finished_at,
+                exit_code=run.exit_code,
+                log_path=run.log_path,
+                cwd=run.cwd,
+            )
+        except Exception:
+            pass
+
+    @classmethod
+    def _finalize_created_run(cls, rec: dict) -> None:
+        """作成 run が終了した時に、dispatch の reaper と同じ後始末をする。"""
+        thread_id = rec.get("thread_id")
+        proc = rec["proc"]
+        if not thread_id:
+            return
+        with cls._lock:
+            if cls._active_procs.get(thread_id) is proc:
+                cls._active_procs.pop(thread_id, None)
+            run = cls._runs.get(thread_id)
+            finished_run: Optional[RunRecord] = None
+            if run is not None and run.proc is proc:
+                cls._cancelling.pop(thread_id, None)
+                run.finished_at = rec.get("exited_at") or time.time()
+                run.exit_code = rec.get("exit_code")
+                cls._last_runs[thread_id] = run
+                cls._runs.pop(thread_id, None)
+                finished_run = run
+        if finished_run is not None:
+            cls._store_finished_run(finished_run)
+            if cls._store is not None:
+                try:
+                    cls._store.delete_active_run_if_pid(thread_id, proc.pid)
+                except Exception:
+                    pass
+            thread = rec.get("thread")
+            if thread is not None:
+                # 実行中に積まれたキュー(N2)を流す（この run には reaper 以外の pump 呼び手が無い）
+                try:
+                    RunQueue.pump(thread)
+                except Exception:
+                    pass
+        cls._forget_created_run(rec)
+
+    @classmethod
+    def _bind_created_run(cls, rec: dict, thread: ThreadSummary) -> None:
+        """作成 run とスレッドを対応付けて、通常の run と同じ構造に載せる。"""
+        proc = rec["proc"]
+        poll = getattr(proc, "poll", None)
+        alive = bool(poll is not None and poll() is None)
+        with cls._lock:
+            if rec.get("thread_id") is not None:
+                return
+            rec["thread_id"] = thread.id
+            rec["thread"] = thread
+            cls._created_claimed[thread.id] = time.time()
+            run = RunRecord(
+                thread_id=thread.id,
+                agent=thread.agent,
+                pid=proc.pid,
+                started_at=rec["started_at"],
+                log_path=rec["log_path"],
+                cwd=rec["cwd"],
+                proc=proc,
+            )
+            if alive:
+                cls._active_procs[thread.id] = proc
+                cls._runs[thread.id] = run
+            else:
+                run.finished_at = rec.get("exited_at") or time.time()
+                run.exit_code = (
+                    rec.get("exit_code")
+                    if rec.get("exit_code") is not None
+                    else cls._proc_exit_code(proc)
+                )
+                cls._last_runs[thread.id] = run
+        if alive:
+            if cls._store is not None:
+                try:
+                    cls._store.set_active_run(
+                        thread.id,
+                        proc.pid,
+                        rec["started_at"],
+                        agent=thread.agent,
+                        log_path=rec["log_path"],
+                        cwd=rec["cwd"],
+                        start_ticks=_proc_start_ticks(proc.pid),
+                    )
+                except Exception:
+                    pass
+            return
+        # 一覧に現れる前に終わっていた run: 完了通知の根拠を残して片付ける
+        cls._store_finished_run(run)
+        try:
+            RunQueue.pump(thread)
+        except Exception:
+            pass
+        cls._forget_created_run(rec)
+
+    @classmethod
+    def bind_created_runs(cls, threads: List[ThreadSummary]) -> None:
+        """新しく現れたスレッドを作成 run に対応付ける（一覧/詳細のたびに呼ぶ）。
+
+        誤対応を避けるため、次の両方を満たす時だけ結び付ける:
+          - その run の作成直前スナップショットに無いスレッドIDである
+          - 新規スレッド数と未対応付け run 数が一致する（1:1 で並べられる）
+        一致しない（曖昧な）時は何もしない＝従来どおり未追跡のまま。
+        """
+        if not threads:
+            return
+        now = time.time()
+        with cls._lock:
+            pending = [r for r in cls._created_runs.values() if r.get("thread_id") is None]
+        if not pending:
+            return
+        by_agent: Dict[str, List[dict]] = {}
+        for rec in pending:
+            if now - rec["started_at"] > cls.CREATED_RUN_BIND_TTL:
+                cls._forget_created_run(rec)
+                continue
+            by_agent.setdefault(rec["agent"], []).append(rec)
+        for agent, recs in by_agent.items():
+            recs.sort(key=lambda r: r["started_at"])
+            with cls._lock:
+                # 古い結び付け記録は捨てる（増え続けない）
+                for tid, ts in list(cls._created_claimed.items()):
+                    if now - ts > 3600:
+                        cls._created_claimed.pop(tid, None)
+                claimed = set(cls._created_claimed)
+            known = set()
+            for rec in recs:
+                known.update(rec["known_ids"])
+            cands = [
+                t for t in threads
+                if t.agent == agent and t.id not in claimed and t.id not in known
+            ]
+            # 作成より前に作られたスレッド（スナップショット後に他経路で見えただけ）は候補にしない
+            cands = [
+                t for t in cands
+                if parse_epoch(t.updated_at) >= recs[0]["started_at"] - 5.0
+            ]
+            if len(cands) != len(recs):
+                continue
+            cands.sort(key=lambda t: parse_epoch(t.updated_at))
+            for rec, thread in zip(recs, cands):
+                if rec.get("explicit_workspace") and thread.workspace:
+                    if os.path.expanduser(rec["cwd"]) != os.path.expanduser(thread.workspace):
+                        continue
+                cls._bind_created_run(rec, thread)
+
     @classmethod
     def create_session(
         cls,
@@ -1673,6 +1880,13 @@ class ReplyDispatcher:
         log_dir = os.environ.get("AGENT_INBOX_REPLY_LOG_DIR", "/tmp/agent-inbox-replies")
         os.makedirs(log_dir, exist_ok=True)
         log_path = os.path.join(log_dir, f"new_{agent}_{int(time.time())}.log")
+
+        # B90: 初回プロンプトの run を後からスレッドへ対応付けるため、作成直前の
+        # スレッドID集合を控える（この後に現れたIDだけを候補にする）。
+        created_known_ids: Optional[set] = None
+        snapshot = cls._agent_threads(agent)
+        if snapshot is not None:
+            created_known_ids = {t.id for t in snapshot}
 
         temp_query_file: Optional[str] = None
         stdin_source = subprocess.DEVNULL
@@ -1748,6 +1962,7 @@ class ReplyDispatcher:
         )
         log_fp.flush()
 
+        started_at = time.time()
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1765,6 +1980,26 @@ class ReplyDispatcher:
                 os.unlink(temp_query_file)
             raise
 
+        # B90: 初回プロンプトも run として追跡する（スレッドIDは次の一覧で対応付ける）。
+        created_rec: Optional[dict] = None
+        if created_known_ids is not None:
+            created_rec = {
+                "pid": proc.pid,
+                "proc": proc,
+                "agent": agent,
+                "cwd": cwd,
+                "workspace": expanded_ws,
+                "explicit_workspace": bool(expanded_ws),
+                "started_at": started_at,
+                "log_path": log_path,
+                "known_ids": created_known_ids,
+                "thread_id": None,
+                "exited_at": None,
+                "exit_code": None,
+            }
+            with cls._lock:
+                cls._created_runs[proc.pid] = created_rec
+
         def _reap():
             try:
                 proc.wait()
@@ -1780,6 +2015,22 @@ class ReplyDispatcher:
                         os.unlink(temp_query_file)
                     except OSError:
                         pass
+                if created_rec is not None:
+                    created_rec["exited_at"] = time.time()
+                    created_rec["exit_code"] = cls._proc_exit_code(proc)
+                    if created_rec.get("thread_id") is None:
+                        # 一覧がまだ来ていなくても、終了時点で1回だけ対応付けを試す
+                        latest = cls._agent_threads(agent)
+                        if latest:
+                            try:
+                                cls.bind_created_runs(latest)
+                            except Exception:
+                                pass
+                    if created_rec.get("thread_id") is not None:
+                        try:
+                            cls._finalize_created_run(created_rec)
+                        except Exception:
+                            pass
 
         threading.Thread(target=_reap, daemon=True).start()
         return proc.pid

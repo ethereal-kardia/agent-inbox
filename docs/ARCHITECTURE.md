@@ -199,6 +199,29 @@ flowchart TB
   `RunQueue.count(thread_id) > 0` を確認し、409 `Cannot rewind while queued instructions are
   pending; cancel the queued items first` を返す（run もキューも触らない）。
 
+## 新規スレッド作成の初回プロンプトの追跡（B90）
+
+`POST /api/v1/threads` の初回プロンプト（`ReplyDispatcher.create_session()`）は、その時点で
+スレッドIDが存在しないため run として追跡されていなかった。修正前の実測（TestClient / 偽hermes）:
+作成 202 のプロセスが生きている間も `GET /runs` は **total=0**、`GET /threads/{id}/run` は
+**running=false / pid=null**、`POST .../cancel` は **cancelled=false (not_running)**、実行中の
+`POST .../reply` は **202（同じセッションへ2本目を spawn）**、終了後も `finished_only` は
+初回 run を返さず完了通知(N1)が落ちていた。
+
+- 作成直前にそのエージェントのスレッドID集合をスナップショットし、以後の一覧／詳細
+  （`_load_raw_threads` / `_find_thread` → `ReplyDispatcher.bind_created_runs()`）で
+  「スナップショットに無い新しいスレッド」と1:1で対応付ける。
+  対応付けは **新規スレッド数と未対応付け run 数が一致する時だけ**（曖昧なら何もしない＝
+  従来どおり未追跡）。作成より前に始まっていたスレッド（`updated_at < 作成時刻-5s`）は候補にしない。
+  一覧を踏む前にプロセスが終わった場合は reaper が終了時に1回だけ対応付けを試す。
+- 対応付け後は dispatch と同じ構造に載る: 生存中は `_active_procs` / `_runs` / `active_runs`、
+  終了済みなら `_last_runs` + `finished_runs` / `finished_run_history`。
+  これにより実行中表示（`/runs`・`/threads/{id}/run`）、`/reply` の 409、`/cancel`、
+  完了通知の差分API、bridge 再起動時の adopt がすべて通常の run と同じに効く。
+- 初回 run の終了時も reaper がキューを pump するので、実行中に積んだ指示(N2)は止まらない。
+- 制約: スレッドIDはCLIが作るため、対応付けは「新規IDの1:1一致」というヒューリスティック。
+  作成と同時に無関係な新規セッションが現れた場合は対応付けを見送る（誤った完了通知より未追跡を選ぶ）。
+
 ## 完了通知（Android）
 
 - 権限: `POST_NOTIFICATIONS`（Android 13+）。チャンネルは「Agent runs」。

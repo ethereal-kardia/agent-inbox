@@ -226,6 +226,16 @@
   詳細 `exec_policy=yolo` / 返信 argv に `--yolo`）。書き込み前に、リクエストに含まれる
   実在スレッドだけを対象に pending を解決する。pytest 4件（明示 patch が勝つ/横取りしない/未知IDで消費しない）。
 
+- [x] **B90 (bridge) 新規スレッドの初回プロンプトを run として追跡（継続モードで発見）**:
+  `POST /threads` の create_session はスレッドIDが未確定のため run として追跡されず、
+  実行中も `/runs` 0件・`/threads/{id}/run` running=false・`/cancel` 効かず・実行中の `/reply` が
+  202 で同じセッションへ二重 spawn・終了しても完了通知(N1)が落ちていた（実測: 202 pid=67190 の
+  プロセスが START 711.9→END 714.9 の間、runs total=0 / cancel cancelled=false /
+  reply 202 pid=67236 が 712.98→716.0 で**重複** / finished は reply のみ）。
+  作成直前のスレッドIDスナップショットとの差分で1:1対応付け（`bind_created_runs`）し、
+  dispatch と同じ run 構造に載せる。pytest 6件（可視化＋通知 / 409＋キュー順次 / cancel /
+  一覧前終了の通知 / 古い無関係スレッドへ誤対応しない / 2件の同時作成が各自に付く）＋隔離 :8766 E2E。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
