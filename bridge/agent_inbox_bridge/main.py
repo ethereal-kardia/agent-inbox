@@ -270,13 +270,23 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
             continue
         target_ws = os.path.expanduser(str(item.get("workspace") or "")).rstrip("/")
         created_at = float(item.get("created_at") or 0)
+        # B92: 作成要求の時点で既に存在した（直近に動きのあった）スレッドは候補から外す。
+        # これが無いと「新規スレッドがまだ一覧に現れていない瞬間の一覧取得」で、
+        # 無関係な最近のスレッドが max(updated_at) で勝ち、要求したポリシーを吸い取る
+        # （実測: readonly で作成 → 別スレッドが readonly になり、新規は --yolo で実行）。
+        existed = item.get("known_thread_ids")
+        existed_set = set(existed) if isinstance(existed, list) else None
+        # 要求時刻より前に動いたスレッドは対象外（猶予2秒。時計は同一ホスト）。
+        # known_thread_ids の無い旧レコードは従来どおり5分の猶予で判定する。
+        since = created_at - (2.0 if existed_set is not None else 300.0)
         candidates = [
             t for t in threads
             if t.agent == agent
             and t.id not in known
             and t.id not in bound
+            and (existed_set is None or t.id not in existed_set)
             and (not target_ws or (t.workspace or "").rstrip("/") == target_ws)
-            and parse_epoch(t.updated_at) >= created_at - 300
+            and parse_epoch(t.updated_at) >= since
         ]
         if not candidates:
             remaining.append(item)
@@ -1396,8 +1406,16 @@ def create_thread(
         raise HTTPException(status_code=503, detail=str(e))
     _remember_default_agent(req.agent)
     if req.exec_policy != "yolo":
-        # 新規スレッドIDは起動直後は未確定なので、最初の一覧取得時に紐付ける
-        get_state_store().add_pending_exec_policy(req.agent, req.workspace or "", req.exec_policy)
+        # 新規スレッドIDは起動直後は未確定なので、最初の一覧取得時に紐付ける。
+        # B92: 「作成前に既に存在した直近スレッド」のIDを一緒に保存し、新規スレッドが
+        # 一覧に現れる前の取得で無関係なスレッドへ誤って紐付けないようにする。
+        try:
+            known_recent = ReplyDispatcher.created_run_known_recent_ids(pid)
+        except Exception:
+            known_recent = None
+        get_state_store().add_pending_exec_policy(
+            req.agent, req.workspace or "", req.exec_policy, known_recent
+        )
     return ThreadCreateResponse(
         agent=req.agent,
         status="accepted",

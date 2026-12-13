@@ -825,6 +825,9 @@ class ReplyDispatcher:
     # 既に作成 run と結び付けたスレッドID（同じスレッドへ別 run を二重対応付けしない）
     _created_claimed: Dict[str, float] = {}
     CREATED_RUN_BIND_TTL = 900.0
+    # B92: 作成時に控える「直近に動きのあった既存スレッド」の範囲（秒）。
+    # pending exec_policy の候補から既存スレッドを確実に外すために使う。
+    CREATED_SNAPSHOT_RECENT_SEC = 3600.0
     _store = None
 
     @classmethod
@@ -1829,6 +1832,21 @@ class ReplyDispatcher:
         cls._forget_created_run(rec)
 
     @classmethod
+    def created_run_known_recent_ids(cls, pid: int) -> Optional[List[str]]:
+        """作成 run が控えた「既存の直近スレッドID」を返す（B92）。
+
+        POST /threads は pending exec_policy を保存する時点で「どのスレッドが
+        既に存在していたか」を知らないため、作成 run のスナップショットを借りる。
+        一覧を取れず追跡できなかった場合は None（呼び出し側は従来のヒューリスティック）。
+        """
+        with cls._lock:
+            rec = cls._created_runs.get(int(pid))
+            if rec is None:
+                return None
+            ids = rec.get("known_recent_ids")
+            return list(ids) if ids is not None else None
+
+    @classmethod
     def has_unbound_created_runs(cls) -> bool:
         """スレッドIDが未確定の作成 run が残っているか（単票取得の高速経路の判定用）。
 
@@ -1926,9 +1944,17 @@ class ReplyDispatcher:
         # B90: 初回プロンプトの run を後からスレッドへ対応付けるため、作成直前の
         # スレッドID集合を控える（この後に現れたIDだけを候補にする）。
         created_known_ids: Optional[set] = None
+        # B92: 作成時に指定された exec_policy を「新しく現れたスレッド」へ確実に紐付けるため、
+        # 直近1時間に動きのあった既存スレッドIDも控える（pending 側の誤対応防止）。
+        created_recent_ids: Optional[set] = None
         snapshot = cls._agent_threads(agent)
         if snapshot is not None:
             created_known_ids = {t.id for t in snapshot}
+            cutoff = time.time() - cls.CREATED_SNAPSHOT_RECENT_SEC
+            created_recent_ids = {
+                t.id for t in snapshot
+                if parse_epoch(t.updated_at) >= cutoff
+            }
 
         temp_query_file: Optional[str] = None
         stdin_source = subprocess.DEVNULL
@@ -2035,6 +2061,7 @@ class ReplyDispatcher:
                 "started_at": started_at,
                 "log_path": log_path,
                 "known_ids": created_known_ids,
+                "known_recent_ids": created_recent_ids,
                 "thread_id": None,
                 "exited_at": None,
                 "exit_code": None,

@@ -653,16 +653,29 @@ class StateStore:
                 (self.PENDING_EXEC_POLICIES_KEY, encoded),
             )
 
-    def add_pending_exec_policy(self, agent: str, workspace: str, policy: str) -> None:
+    def add_pending_exec_policy(
+        self,
+        agent: str,
+        workspace: str,
+        policy: str,
+        known_thread_ids: list | None = None,
+    ) -> None:
+        """作成時の exec_policy を保留リストに積む。
+
+        B92: `known_thread_ids` は「作成要求の時点で既に存在した（直近に動きのあった）
+        スレッドID」。これがあると、新規スレッドがまだ一覧に現れていない瞬間に
+        一覧を引いても、無関係な既存スレッドへポリシーを誤って紐付けない。
+        """
         items = self.list_pending_exec_policies()
-        items.append(
-            {
-                "agent": agent,
-                "workspace": workspace or "",
-                "policy": _normalize_exec_policy(policy),
-                "created_at": time.time(),
-            }
-        )
+        item = {
+            "agent": agent,
+            "workspace": workspace or "",
+            "policy": _normalize_exec_policy(policy),
+            "created_at": time.time(),
+        }
+        if known_thread_ids is not None:
+            item["known_thread_ids"] = list(known_thread_ids)
+        items.append(item)
         self.set_pending_exec_policies(items)
 
     def get_preferences(self) -> dict | None:
