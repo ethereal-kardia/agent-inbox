@@ -1764,6 +1764,11 @@ class RunQueue:
                 return None
             last_error: Optional[Exception] = None
             while True:
+                # B76: 先頭項目は dispatch の前に原子的に「確保」する。従来は _lock 内で
+                # 先頭を読むだけだったため、dispatch 中（数百 ms）に DELETE /queue が
+                # 入ると remove() が True を返しながら dispatch が続行し、
+                # 「取り消したはずの指示が走る」競合があった。pop と永続削除を
+                # 先に行えば、remove() は False（not_found）を返すだけで済む。
                 with cls._lock:
                     entries = cls._items.get(thread.id) or []
                     if not entries:
@@ -1771,21 +1776,21 @@ class RunQueue:
                         if last_error is not None:
                             raise last_error
                         return None
-                    item = entries[0]
+                    item = entries.pop(0)
+                    if not entries:
+                        cls._items.pop(thread.id, None)
+                if cls._store is not None:
+                    cls._store.delete_run_queue_item(item.id)
                 try:
-                    pid = ReplyDispatcher.dispatch(cls._current_thread(item.thread), item.message)
+                    return ReplyDispatcher.dispatch(cls._current_thread(item.thread), item.message)
                 except Exception as exc:
-                    # 起動できない項目を残すと reaper のたびに再試行し続けるので捨てる。
-                    # ただし後続の項目は止めない（B73）。
-                    cls._drop(thread.id, item.id)
+                    # 起動できない項目は既にキューから外れている。後続は止めない（B73）。
                     last_error = exc
                     print(
                         f"[run_queue] dropped item {item.id} on {thread.id}: {exc}",
                         flush=True,
                     )
                     continue
-                cls._drop(thread.id, item.id)
-                return pid
 
     @classmethod
     def dispatch_now(cls, thread: ThreadSummary, message: str) -> int:

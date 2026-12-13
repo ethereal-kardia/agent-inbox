@@ -123,7 +123,7 @@ flowchart TB
   `status="dispatched"`、あれば `status="queued"` と `position` / `total` を返す。
 - `GET /api/v1/threads/{id}/queue`: `items`（`position` は1始まり）/ `total` / `running`。
 - `DELETE /api/v1/threads/{id}/queue/{item_id}`: 未 dispatch の1件だけ取り消す（実行中 run には影響しない）。
-  `removed=false` / `status="not_found"` は既に dispatch 済みか存在しない。
+  `removed=false` / `status="not_found"` は既に dispatch 決定済みか存在しない（B76）。
 - 空本文は 400、未知スレッドは 404、エージェントのバイナリが無い等の起動失敗は 503。
 - 順序は積んだ順（FIFO）。run 終了時に reaper が次を pump する。スレッド単位ロックで
   「実行中判定 → spawn」を直列化し、reply 経由と競合しても二重起動しない。
@@ -139,6 +139,11 @@ flowchart TB
   捨てた項目は `[run_queue] dropped item <id> on <thread>: <error>` を stdout に残す。
   なお `POST .../queue` の `status` は「今回積んだ項目が実際に dispatch されたか」で判定する
   （先に残っていた項目が dispatch された場合は `status=\"queued\"` / `pid=null` を返す）。
+- B76: 先頭項目は dispatch の**前**に原子的に確保する（`_lock` 内で `pop(0)` し、`run_queue` 行も削除）。
+  以前は `_lock` 内で先頭を読むだけで、dispatch（数百 ms）完了後に `_drop()` していたため、その窓に
+  `DELETE .../queue/{item_id}` が入ると `removed=true` を返しながら dispatch が続行し、
+  「取り消したはずの指示が走る」競合があった（実測: remove=True かつ `run SHOULD-NOT-RUN` が実行）。
+  確保後に届いた取り消しは `removed=false` / `not_found` になる（＝二重実行より「取り消し不能」を選ぶ）。
 - B72: 再起動で引き継いだ（adopted）run が走っているスレッドに後から積んだ場合も、
   run 終了時にキューが続行する。`pump()` は「実行中なので dispatch しない」判定をした時点で
   adopted pid があれば `watch_adopted_run()` の watcher を必ず登録する
