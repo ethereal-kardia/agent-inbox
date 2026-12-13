@@ -3,7 +3,7 @@
 - context_length（上限）の解決順: 環境変数 AGENT_INBOX_CONTEXT_OVERRIDES(JSON)
   -> config.yaml の model_overrides.<provider>.<model>.context_window（Hermes の実効値）
   -> config.yaml の model.context_length（グローバル）
-  -> 既知モデル表。未知は None（推測値を返さない）。
+  -> ローカル配備は recipe の max_model_len / リモートは model_limits の実測表。未知は None。
   明示設定を表より先に見るのは、表が世代遅れのとき「アプリの表示」と「Hermes が実際に使う値」が
   食い違うため（deepseek-v4.1-flash が 128K と表示されていた件）。
 - used_tokens（現在値）はアダプタごとに事情が違う:
@@ -19,42 +19,9 @@ import os
 import sqlite3
 from typing import Dict, Optional, Tuple
 
+from . import model_limits
 from .hermes_settings import read_hermes_settings
 from .models import ContextCumulative, ContextUsageResponse, ThreadSummary
-
-# 既知モデルの文脈長。値はベンダ公表値、またはこのホストの model_registry/hermes_settings
-# が表示上限として使っている値（deepseek/qwen/GLM 系）に合わせている。
-# キーは小文字の部分一致。長いキーから先に評価する（"gpt-4.1" が "gpt-4" に食われない）。
-MODEL_CONTEXT_LENGTHS: Dict[str, int] = {
-    # Anthropic（全モデル 200K, claude-2 のみ 100K）
-    "claude-2": 100000,
-    "claude-3": 200000,
-    "claude-4": 200000,
-    "claude-sonnet": 200000,
-    "claude-opus": 200000,
-    "claude-haiku": 200000,
-    # OpenAI
-    "gpt-4.1": 1047576,
-    "gpt-4o": 128000,
-    "gpt-5": 400000,
-    "o4-mini": 200000,
-    "o3": 200000,
-    # DeepSeek（旧 API は 128K、v4 系は 1M。opencode-go /v1/models の limit.context 実測値）
-    "deepseek-v4.1-flash": 1000000,
-    "deepseek-v4": 1000000,
-    "deepseek": 128000,
-    # Qwen / GLM（このホストの model_registry 表示上限に一致）
-    "qwen3.8-flash": 262144,
-    "qwen3-coder": 262144,
-    "qwen3": 131072,
-    "glm-5.3-flash": 524288,
-    "glm-5.2": 131072,
-    "glm-4": 131072,
-    "glm-5": 131072,
-    # Google
-    "gemini/": 1048576,
-    "google/": 1048576,
-}
 
 
 def estimate_tokens(text: Optional[str]) -> int:
@@ -92,11 +59,26 @@ def _load_env_overrides() -> Dict[str, int]:
     return out
 
 
+def _hermes_local_recipe_limit(model: Optional[str]) -> Optional[int]:
+    """ローカル配備モデルの上限は recipe の max_model_len（実際に配備した値）だけを信じる。"""
+    if not model:
+        return None
+    try:
+        recipe_max_map = read_hermes_settings().get("recipe_max_map") or {}
+    except Exception:
+        return None
+    if not isinstance(recipe_max_map, dict):
+        return None
+    val = recipe_max_map.get(model)
+    return int(val) if isinstance(val, int) and val > 0 else None
+
+
 def resolve_context_length(model: Optional[str]) -> Tuple[Optional[int], Optional[str]]:
     """(上限トークン数, 出所) を返す。未知なら (None, None)。
 
     明示設定（env -> model_overrides -> config）を既知モデル表より先に評価する。
-    表は「何も設定していないときの当たり値」であって、Hermes の実効値を上書きしてはいけない。
+    表は「何も設定していないときの実測値」であって、Hermes の実効値を上書きしてはいけない。
+    ローカル配備は recipe の max_model_len のみを根拠にし、不明なら None を返す（推測しない）。
     """
     if not model:
         return None, None
@@ -126,10 +108,22 @@ def resolve_context_length(model: Optional[str]) -> Tuple[Optional[int], Optiona
     if isinstance(config_ctx, int) and not isinstance(config_ctx, bool) and config_ctx > 0:
         return config_ctx, "config"
 
-    for key in sorted(MODEL_CONTEXT_LENGTHS, key=len, reverse=True):
-        if key in low:
-            return MODEL_CONTEXT_LENGTHS[key], "model_table"
-    return None, None
+    if model_limits.is_local(model):
+        recipe_ctx = _hermes_local_recipe_limit(model)
+        if recipe_ctx:
+            return recipe_ctx, "recipe"
+        try:
+            deployed = read_hermes_settings().get("deployed_limits") or {}
+        except Exception:
+            deployed = {}
+        if isinstance(deployed, dict):
+            tail = model.strip().lower().rsplit("/", 1)[-1]
+            val = deployed.get(tail)
+            if isinstance(val, int) and val > 0:
+                return val, "deployed_probe"
+        return None, None
+
+    return model_limits.lookup(model)
 
 
 def _empty_cumulative() -> ContextCumulative:

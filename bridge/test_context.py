@@ -108,7 +108,7 @@ def test_hermes_context_usage_estimated_and_cumulative(client, tmp_path, monkeyp
     assert body["model"] == "deepseek-v4.1-flash"
     # 既知モデル表（deepseek-v4 系 = 1M。opencode-go /v1/models の limit.context 実測値）
     assert body["context_length"] == 1000000
-    assert body["context_length_source"] == "model_table"
+    assert body["context_length_source"] == "provider_catalog"
     # 4000/4 + 5 + reasoning 8/4=2 = 1007（inactive 8000文字は数えない）
     assert body["used_tokens"] == 1007
     assert body["used_tokens_source"] == "estimated"
@@ -269,8 +269,11 @@ def test_opencode_context_usage(client, tmp_path, monkeypatch):
     body = r.json()
     assert body["agent"] == "opencode"
     assert body["model"] == "qwen3-coder-30b"
-    assert body["context_length"] == 262144
-    assert body["context_length_source"] == "model_table"
+    # ローカル配備の窓は recipe（max_model_len）でしか分からない。opencode の DB には
+    # モデル名しか無いので上限は「不明」を返す（ベンダ公表値で埋めない）。
+    assert body["context_length"] is None
+    assert body["context_length_source"] is None
+    assert body["percent"] is None
     assert body["used_tokens"] == 6
     assert body["used_tokens_source"] == "estimated"
     assert body["cumulative"] == {
@@ -315,3 +318,33 @@ def test_missing_db_returns_null_not_503(client, tmp_path, monkeypatch):
     assert body["used_tokens_source"] == "unavailable"
     assert body["context_length"] is None
     assert body["cumulative"]["input_tokens"] is None
+
+
+def test_remote_limits_come_from_provider_catalog():
+    """リモートの上限は provider 実測表（openrouter/orpc の /v1/models）から引く。"""
+    from agent_inbox_bridge.context_usage import resolve_context_length
+
+    assert resolve_context_length("openrouter/z-ai/glm-5.2") == (1048576, "provider_catalog")
+    assert resolve_context_length("deepseek/deepseek-v4-pro") == (1048576, "provider_catalog")
+    assert resolve_context_length("glm-5.2") == (1048576, "provider_catalog")
+    # ローカル配備は provider 表を引かない（推測しない）
+    assert resolve_context_length("vllm/glm-5.2") == (None, None)
+
+
+def test_local_deployed_probe_used_when_recipe_unknown(tmp_path, monkeypatch):
+    """recipe が auto のローカル配備は Hermes の probe キャッシュ（実測）を使う。"""
+    from agent_inbox_bridge.context_usage import resolve_context_length
+
+    cache = tmp_path / "ctx_cache.yaml"
+    cache.write_text(
+        "context_lengths:\n"
+        "  deepseek-v4-flash-0731@http://127.0.0.1:8000/v1: 500000\n",
+        encoding="utf-8",
+    )
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("model:\n  default: dummy\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_CONTEXT_CACHE_YAML", str(cache))
+    monkeypatch.setenv("HERMES_CONFIG_YAML", str(cfg))
+    monkeypatch.delenv("AGENT_INBOX_CONTEXT_OVERRIDES", raising=False)
+
+    assert resolve_context_length("vllm/deepseek-v4-flash-0731") == (500000, "deployed_probe")

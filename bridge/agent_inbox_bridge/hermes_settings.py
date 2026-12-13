@@ -5,6 +5,7 @@ import subprocess
 from typing import Dict, List, Optional
 
 from .models import ModelOption
+from . import model_limits
 
 VALID_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 STANDARD_CONTEXT_PRESETS = [65536, 131072, 262144, 524288, 1048576]
@@ -137,6 +138,28 @@ def read_hermes_settings() -> Dict[str, object]:
         except Exception:
             pass
 
+    # Hermes 自身が probe して保存した文脈長キャッシュ（<model>@<base_url>: N）。
+    # ローカル配備の窓はこれが実測値になる（recipe が auto のときの頼り）。
+    deployed_limits: Dict[str, int] = {}
+    cache_path = os.path.expanduser(
+        os.environ.get("HERMES_CONTEXT_CACHE_YAML", "~/.hermes/context_length_cache.yaml")
+    )
+    if os.path.isfile(cache_path):
+        try:
+            for cline in open(cache_path, "r", encoding="utf-8", errors="replace"):
+                cline = cline.strip()
+                if ":" not in cline or cline.startswith("#"):
+                    continue
+                ckey, _, cval = cline.rpartition(":")
+                ckey = ckey.strip().strip("\"'")
+                cval = cval.strip()
+                if cval.isdigit() and int(cval) > 0 and "@" in ckey:
+                    model_part = ckey.split("@", 1)[0].strip().lower()
+                    if model_part:
+                        deployed_limits[model_part] = int(cval)
+        except Exception:
+            pass
+
     # 平坦化: model_id(lower) -> context_window。provider ごとに同名モデルがある場合は後勝ち
     # （実運用では provider は1つに定まるので衝突しない）。
     model_overrides: Dict[str, int] = {}
@@ -152,6 +175,7 @@ def read_hermes_settings() -> Dict[str, object]:
         "default_provider": default_provider,
         "config_context_length": config_context_length,
         "model_overrides": model_overrides,
+        "deployed_limits": deployed_limits,
         "global_reasoning": global_reasoning,
         "reasoning_overrides": reasoning_overrides,
         "model_contexts": model_contexts,
@@ -228,6 +252,11 @@ def apply_hermes_context_length(bin_path: str, model_clean: str, context_length:
             pass
 
 
+def _model_tail(model_id: str) -> str:
+    """provider 接頭辞を落とした model 名（小文字）。"""
+    return (model_id or "").strip().lower().rsplit("/", 1)[-1]
+
+
 def build_hermes_model_option(model_id: str, label: str, settings: Dict[str, object]) -> ModelOption:
     low = model_id.lower()
     recipe_max_map: Dict[str, int] = settings.get("recipe_max_map", {})  # type: ignore[assignment]
@@ -235,22 +264,23 @@ def build_hermes_model_option(model_id: str, label: str, settings: Dict[str, obj
     default_model = str(settings.get("default_model") or "")
     config_ctx = settings.get("config_context_length")
     reasoning_overrides: Dict[str, str] = settings.get("reasoning_overrides", {})  # type: ignore[assignment]
+    deployed_limits: Dict[str, int] = settings.get("deployed_limits", {}) or {}  # type: ignore[assignment]
     global_reasoning = str(settings.get("global_reasoning") or "")
 
+    # モデルの素の上限（実測できるものだけ）。ローカルは recipe、リモートは provider 実測表。
+    is_local_id = model_limits.is_local(model_id) or model_id in recipe_max_map
+    table_ctx, _table_src = model_limits.lookup(model_id)
+
     if model_id in recipe_max_map:
-        # ローカル配備の max_model_len は実測値なので最優先（素の推定で上書きしない）
+        # ローカル配備の max_model_len は実測値なので最優先
         max_ctx = recipe_max_map[model_id]
+    elif is_local_id:
+        # recipe が auto/未整備のローカル配備は、Hermes が probe した実測キャッシュ -> 安全側
+        max_ctx = deployed_limits.get(_model_tail(model_id), 0) or 131072
+    elif table_ctx:
+        max_ctx = table_ctx
     elif low.startswith("gemini/") or low.startswith("google/"):
         max_ctx = 1048576
-    elif "glm-5.3-flash" in low:
-        max_ctx = 524288
-    elif "qwen3.8-flash" in low:
-        max_ctx = 262144
-    elif "deepseek-v4" in low:
-        # opencode-go /v1/models の limit.context 実測値（v4.1-flash / v4-pro とも 1M）
-        max_ctx = 1000000
-    elif "deepseek" in low or "glm-5.2" in low:
-        max_ctx = 131072
     else:
         max_ctx = 131072
 
