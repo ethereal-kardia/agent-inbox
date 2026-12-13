@@ -202,6 +202,21 @@ flowchart TB
   Doze 中は定期ワーカーがメンテナンスウィンドウまで遅延する（watermark 差分なので取りこぼしはしない）。
   ポーリング間隔より短い run も差分APIで次回観測時に拾える（B57 実測は `docs/B57_NOTIFICATIONS_20261212.md`）。
 
+## 実行中 run の見え方（adopted も含む）（B78）
+
+`GET /api/v1/runs` と `GET /api/v1/threads/{id}/run` は、`_active_procs` / `_runs`（Popen を持つ run）
+だけでなく `_adopted`（bridge 再起動で引き継いだ run）も返す。以前は adopted run が
+どちらにも出ず、実行中なのに `/runs` が 0 件・`/threads/{id}/run` が `running=false` になっていた
+（隔離 :8766 実測）。影響は2つ: アプリの「実行中」表示が消える／Android の追いかけポーリングが
+止まり完了通知が定期ワーカー（15分）まで遅れる。
+
+- adopted run は `active_runs` 行（`agent` / `started_at` / `log_path` / `cwd`）から `RunRecord` を組み立て、
+  `adopted_pid` の生存確認で `running` を判定する（`RunRecord.is_alive()`）。
+- `/threads/{id}/run` は「生きている adopted run」を `_last_runs`（再起動前の終了 run が復元されている）
+  より優先する。ここを逆にすると、走っているのに古い終了 run が返って `running=false` になる。
+- `since` フィルタは adopted にも効く（`started_at` 基準）。
+- `GET /threads/{id}/queue` の `running` は従来から `is_running()`（adopted を見る）なので変更なし。
+
 ## 接続端末の自動失効（B63）
 
 `paired_devices` は `/api/v1/pair/exchange` のたびに1行増える。ブリッジのスモークや試行錯誤で

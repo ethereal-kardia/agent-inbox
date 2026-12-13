@@ -165,6 +165,15 @@
   `_pid_alive` をポーリングし猶予後に SIGKILL（直前に B75 と同じ cmdline 再確認、非セッションリーダーには killpg しない）。
   pytest 5件＋隔離 :8766 E2E（実DBコピー・再起動で adopt・cancel → 5.06s で死亡 → 次 reply 202）。
 
+- [x] **B78 (bridge) 再起動を跨いだ run(adopted) が `/runs` と `/threads/{id}/run` から見えない（継続モードで発見）**:
+  `active_runs()` が `_runs`/`_active_procs`（Popen 持ち）だけを列挙し、`run_status()` が `_last_runs`
+  （再起動前の終了 run が復元済み）を優先していたため、adopted run が走っている間も
+  `GET /runs` は total=0、`GET /threads/{id}/run` は `running=false`（実測: 隔離 :8766 で adopt 中に
+  `[]` / `running=False pid=<古い run>`）。影響はアプリの実行中表示が消えることと、追いかけポーリングが
+  止まり完了通知が定期ワーカー(15分)まで遅れること。`_adopted_record()` で `active_runs` 行から
+  `RunRecord` を組み立て `adopted_pid` の生存で判定し、`/threads/{id}/run` は生きた adopted を優先する。
+  pytest 6件＋隔離 :8766 E2E（SIGKILL→再起動→adopt で running=true 実測）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

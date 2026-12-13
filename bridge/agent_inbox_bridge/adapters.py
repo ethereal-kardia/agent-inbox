@@ -669,9 +669,20 @@ class RunRecord:
         "proc",
         "finished_at",
         "exit_code",
+        "adopted_pid",
     )
 
-    def __init__(self, thread_id: str, agent: str, pid: int, started_at: float, log_path: str, cwd: str, proc):
+    def __init__(
+        self,
+        thread_id: str,
+        agent: str,
+        pid: int,
+        started_at: float,
+        log_path: str,
+        cwd: str,
+        proc,
+        adopted_pid: Optional[int] = None,
+    ):
         self.thread_id = thread_id
         self.agent = agent
         self.pid = pid
@@ -681,12 +692,14 @@ class RunRecord:
         self.proc = proc
         self.finished_at: Optional[float] = None
         self.exit_code: Optional[int] = None
+        # B78: 再起動で引き継いだ(adopted) run は Popen を持たないので pid で生存判定する
+        self.adopted_pid = adopted_pid
 
     def is_alive(self) -> bool:
         if self.finished_at is not None:
             return False
         if self.proc is None:
-            return False
+            return self.adopted_pid is not None and _pid_alive(self.adopted_pid)
         return self.proc.poll() is None
 
     @classmethod
@@ -934,10 +947,49 @@ class ReplyDispatcher:
             return dict(cls._policy_info.get(thread_id) or {})
 
     @classmethod
+    def _adopted_record(cls, thread_id: str, pid: int) -> RunRecord:
+        """adopted run（再起動で引き継いだ実行中 run）を RunRecord に組み立てる。
+
+        B78: adopted run は `_runs` に居ないため、そのままだと `/runs` と
+        `/threads/{id}/run` から見えず「実行中なのに idle」と誤表示していた。
+        実行中 pid の永続行（active_runs）から agent/started_at/log_path を復元する。
+        """
+        row: Optional[dict] = None
+        store = cls._store
+        if store is not None:
+            try:
+                row = store.get_active_run(thread_id, pid)
+            except Exception:
+                row = None
+        started_at = float(row["started_at"]) if row and row.get("started_at") is not None else time.time()
+        log_path = (row or {}).get("log_path") or ""
+        if not log_path:
+            log_dir = os.environ.get("AGENT_INBOX_REPLY_LOG_DIR", "/tmp/agent-inbox-replies")
+            safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", thread_id)
+            log_path = os.path.join(log_dir, f"{safe_id}.log")
+        return RunRecord(
+            thread_id=thread_id,
+            agent=(row or {}).get("agent") or "",
+            pid=pid,
+            started_at=started_at,
+            log_path=log_path,
+            cwd=(row or {}).get("cwd") or "",
+            proc=None,
+            adopted_pid=pid,
+        )
+
+    @classmethod
     def run_status(cls, thread_id: str, tail_lines: int = 8) -> Optional[dict]:
         """スレッドの実行状態を返す。未実行なら None。"""
         with cls._lock:
             record = cls._runs.get(thread_id) or cls._last_runs.get(thread_id)
+            adopted = cls._adopted.get(thread_id)
+        # B78: 再起動を跨いで走っている run は _runs に無い。さらに `_last_runs` には
+        # 再起動前の「終了済み run」が復元されているため、それを優先すると
+        # running=false（＝終わった）と誤表示する。生きている adopted run を先に見る。
+        if record is None or not record.is_alive():
+            if adopted is not None and _pid_alive(adopted):
+                record = cls._adopted_record(thread_id, adopted)
         if record is None:
             return None
         return record.to_dict(tail_lines)
@@ -947,13 +999,24 @@ class ReplyDispatcher:
         """現在走っている全 run（別スレッド含む）を新しい順で返す。
 
         since (epoch 秒) を渡すと、その時刻より後に開始した run だけに絞る。
+        B78: 再起動で引き継いだ adopted run も含める（含めないと `/runs` が空になり、
+        Android は「実行中」を検知できず追いかけポーリング＝完了通知が止まる）。
         """
         with cls._lock:
             records = list(cls._runs.values())
+            adopted = dict(cls._adopted)
         alive = [
             r for r in records
             if r.is_alive() and (since is None or r.started_at > since)
         ]
+        seen = {r.thread_id for r in alive}
+        for tid, pid in adopted.items():
+            if tid in seen or not _pid_alive(pid):
+                continue
+            record = cls._adopted_record(tid, pid)
+            if since is not None and record.started_at <= since:
+                continue
+            alive.append(record)
         alive.sort(key=lambda r: r.started_at, reverse=True)
         return [r.to_dict(tail_lines) for r in alive]
 
