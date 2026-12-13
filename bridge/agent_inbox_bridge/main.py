@@ -328,17 +328,26 @@ def _remember_default_agent(agent: str) -> None:
 
 def _find_thread(thread_id: str) -> Optional[ThreadSummary]:
     if thread_id.startswith("hermes:"):
-        for t in HermesAdapter.get_threads():
-            if t.id == thread_id:
-                return t
+        threads = HermesAdapter.get_threads()
     elif thread_id.startswith("agy:"):
-        for t in AgyAdapter.get_threads():
-            if t.id == thread_id:
-                return t
+        threads = AgyAdapter.get_threads()
     elif thread_id.startswith("opencode:"):
-        for t in OpenCodeAdapter.get_threads():
-            if t.id == thread_id:
-                return t
+        threads = OpenCodeAdapter.get_threads()
+    else:
+        return None
+    # B83: 新規作成時の exec_policy は一覧取得時にしか紐付いていなかったため、
+    # 一覧を踏まずに詳細/返信へ進むと、作成直後のスレッドが要求した
+    # readonly/standard ではなく既定の yolo（全権限）で走っていた
+    # （実測: 詳細=exec_policy yolo / 返信 argv に --yolo）。
+    # どの経路でも _find_thread を通るので、ここで pending を解決してから返す。
+    try:
+        _bind_pending_exec_policies(get_state_store(), threads)
+    except Exception:
+        # 紐付け失敗で詳細/返信そのものを壊さない
+        pass
+    for t in threads:
+        if t.id == thread_id:
+            return t
     return None
 
 

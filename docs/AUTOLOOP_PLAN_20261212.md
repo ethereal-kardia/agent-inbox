@@ -204,6 +204,12 @@
   「停止中に終わった run」として `exit_code=null` で記録してから行を捨てる（`start_ticks=NULL` の
   旧行は従来どおり adopt し起動時刻を補完）。pytest 6件。
 
+- [x] **B83 (bridge) 新規スレッドの exec_policy が一覧取得前は効かない（継続モードで発見）**: 作成時に指定した
+  `readonly` は `pending_exec_policies` に積まれ `_load_raw_threads`（一覧系）でしか紐付かなかったため、
+  一覧を踏まずに詳細→返信すると既定の `yolo` で走った（実測: 隔離 :8766 で作成直後の詳細 `exec_policy=yolo`、
+  `/reply` の偽 hermes argv に `--yolo`。一覧を1回叩いた後の返信は `-t ...` で readonly）。
+  `_find_thread`（詳細・返信・state PATCH・queue 等すべてが通る）でも紐付けを解決する。pytest 5件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

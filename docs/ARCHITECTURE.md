@@ -91,7 +91,11 @@ flowchart TB
 
 - `PATCH /api/v1/threads/{id}/state` の `exec_policy`（不正値は 422）
 - `POST /api/v1/threads` の `exec_policy`（新規スレッドはIDが起動直後に未確定なので、
-  `pending_exec_policies` に積み、最初の一覧取得時に agent+workspace で一度だけ紐付ける）
+  `pending_exec_policies` に積み、そのエージェントのスレッド一覧を読んだ最初のリクエストで
+  agent+workspace で一度だけ紐付ける）。一覧系だけでなく、詳細・返信・state PATCH・queue など
+  すべてが通る `_find_thread` でも解決する（一覧を踏まずに詳細→返信すると、要求した
+  `readonly` ではなく既定 `yolo` で走る穴があった。実測: 詳細 `exec_policy=yolo` /
+  返信 argv に `--yolo`。2026-12-13 修正・B83）
 - 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットするが、
   キュー・再起動復元の dispatch は実行直前に `thread_states` の現在値を読み直す
   （積んだ後に `readonly` へ変更したのに古い `yolo` で走る穴を塞ぐ。`RunQueue._current_thread`、2026-12-13 修正）。
