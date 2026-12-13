@@ -25,6 +25,7 @@ from .adapters import (
     RunQueue,
     ThreadAlreadyRunningError,
     WorkspaceCatalog,
+    normalize_exec_policy,
     parse_epoch,
 )
 from .models import (
@@ -86,7 +87,7 @@ from .detector import detect_agents, get_enabled_agents
 from .context_usage import build_context_usage
 from . import context_catalog
 from .search_index import get_agy_search_index, normalize_text, parse_query_terms, search_threads
-from .state_store import EXEC_POLICIES, StateStore
+from .state_store import DEFAULT_EXEC_POLICY, EXEC_POLICIES, StateStore
 from .uploads import (
     cleanup_uploaded_files,
     delete_uploaded_file,
@@ -268,6 +269,38 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
         agent = item.get("agent")
         if policy not in EXEC_POLICIES:
             continue
+        # B93: 作成 run の pid が分かる時は「その run が対応付いたスレッド」へ直接適用する。
+        # ヒューリスティック（新しいスレッドを max(updated_at) で選ぶ）は、作成 run が
+        # セッションを作らずに終わった場合に、その後の無関係な新規スレッドへ
+        # ポリシーを漏らしていた（実測: 失敗した readonly 作成 → 次の既定作成が readonly）。
+        run_pid = item.get("run_pid")
+        if run_pid is not None:
+            try:
+                run_pid = int(run_pid)
+            except (TypeError, ValueError):
+                run_pid = None
+        if run_pid is not None:
+            bound_thread = None
+            try:
+                bound_thread = ReplyDispatcher.created_run_thread_id(run_pid)
+            except Exception:
+                bound_thread = None
+            if bound_thread:
+                current = (known.get(bound_thread) or {}).get("exec_policy")
+                if current is None or normalize_exec_policy(current) == DEFAULT_EXEC_POLICY:
+                    # 既定（または行なし）なら適用。ユーザーが明示的に別ポリシーを選んで
+                    # いれば上書きせず、この pending は役目を終える。
+                    store.update_thread_state(bound_thread, ThreadStatePatch(exec_policy=policy))
+                    bound[bound_thread] = policy
+                continue
+            try:
+                # 猶予を過ぎてもスレッドが現れない＝作成 run はセッションを作らず終了。
+                # ここで候補ヒューリスティックに流すと、後から作られた無関係な新規
+                # スレッド（既定 yolo）が吸い取られる（実測: 失敗作成→次の作成が readonly）。
+                if ReplyDispatcher.created_run_finished_without_thread(run_pid):
+                    continue
+            except Exception:
+                pass
         target_ws = os.path.expanduser(str(item.get("workspace") or "")).rstrip("/")
         created_at = float(item.get("created_at") or 0)
         # B92: 作成要求の時点で既に存在した（直近に動きのあった）スレッドは候補から外す。
@@ -279,11 +312,18 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
         # 要求時刻より前に動いたスレッドは対象外（猶予2秒。時計は同一ホスト）。
         # known_thread_ids の無い旧レコードは従来どおり5分の猶予で判定する。
         since = created_at - (2.0 if existed_set is not None else 300.0)
+        # B93: 別の作成 run が確保したスレッドは横取りしない（失敗作成の policy が
+        # 次の作成スレッドへ漏れる主因）。
+        try:
+            claimed_by_runs = ReplyDispatcher.created_run_claimed_thread_ids()
+        except Exception:
+            claimed_by_runs = set()
         candidates = [
             t for t in threads
             if t.agent == agent
             and t.id not in known
             and t.id not in bound
+            and t.id not in claimed_by_runs
             and (existed_set is None or t.id not in existed_set)
             and (not target_ws or (t.workspace or "").rstrip("/") == target_ws)
             and parse_epoch(t.updated_at) >= since
@@ -307,15 +347,17 @@ def _load_raw_threads(enabled: set) -> list[ThreadSummary]:
         raw_threads.extend(AgyAdapter.get_threads())
     if "opencode" in enabled:
         raw_threads.extend(OpenCodeAdapter.get_threads())
+    # B90: 新規セッション作成の初回プロンプトを run として追跡対象に載せる。
+    # B93: 先に対応付けることで、作成時の exec_policy を「その run のスレッド」へ
+    # 直接適用できる（同じ一覧リクエスト内で解決する）。
+    try:
+        ReplyDispatcher.bind_created_runs(raw_threads)
+    except Exception:
+        pass
     try:
         _bind_pending_exec_policies(get_state_store(), raw_threads)
     except Exception:
         # 紐付け失敗で一覧取得自体を壊さない
-        pass
-    # B90: 新規セッション作成の初回プロンプトを run として追跡対象に載せる
-    try:
-        ReplyDispatcher.bind_created_runs(raw_threads)
-    except Exception:
         pass
     return raw_threads
 
@@ -432,14 +474,15 @@ def _find_thread(thread_id: str) -> Optional[ThreadSummary]:
     # （実測: 詳細=exec_policy yolo / 返信 argv に --yolo）。
     # どの経路でも _find_thread を通るので、ここで pending を解決してから返す。
     try:
+        # B93: 先に作成 run を対応付ける（pid → スレッド）と、pending policy を
+        # そのスレッドへ直接適用できる。
+        ReplyDispatcher.bind_created_runs(threads)
+    except Exception:
+        pass
+    try:
         _bind_pending_exec_policies(get_state_store(), threads)
     except Exception:
         # 紐付け失敗で詳細/返信そのものを壊さない
-        pass
-    # B90: 新規セッション作成の初回プロンプトを run として追跡対象に載せる
-    try:
-        ReplyDispatcher.bind_created_runs(threads)
-    except Exception:
         pass
     for t in threads:
         if t.id == thread_id:
@@ -1414,7 +1457,7 @@ def create_thread(
         except Exception:
             known_recent = None
         get_state_store().add_pending_exec_policy(
-            req.agent, req.workspace or "", req.exec_policy, known_recent
+            req.agent, req.workspace or "", req.exec_policy, known_recent, run_pid=pid
         )
     return ThreadCreateResponse(
         agent=req.agent,

@@ -659,12 +659,15 @@ class StateStore:
         workspace: str,
         policy: str,
         known_thread_ids: list | None = None,
+        run_pid: int | None = None,
     ) -> None:
         """作成時の exec_policy を保留リストに積む。
 
         B92: `known_thread_ids` は「作成要求の時点で既に存在した（直近に動きのあった）
         スレッドID」。これがあると、新規スレッドがまだ一覧に現れていない瞬間に
         一覧を引いても、無関係な既存スレッドへポリシーを誤って紐付けない。
+        B93: `run_pid` は作成 run の pid。対応付いたスレッドが分かった時点で
+        そのスレッドへ直接適用する（ヒューリスティックで別スレッドへ漏らさない）。
         """
         items = self.list_pending_exec_policies()
         item = {
@@ -675,6 +678,8 @@ class StateStore:
         }
         if known_thread_ids is not None:
             item["known_thread_ids"] = list(known_thread_ids)
+        if run_pid is not None:
+            item["run_pid"] = int(run_pid)
         items.append(item)
         self.set_pending_exec_policies(items)
 

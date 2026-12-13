@@ -824,7 +824,16 @@ class ReplyDispatcher:
     _created_runs: Dict[int, dict] = {}
     # 既に作成 run と結び付けたスレッドID（同じスレッドへ別 run を二重対応付けしない）
     _created_claimed: Dict[str, float] = {}
+    # B93: 作成 run の pid → 対応付いたスレッドID。pending exec_policy（作成時に指定した
+    # 権限ポリシー）を「その run のスレッド」へ確実に適用するために使う。
+    # `_created_runs` は対応付け後に捨てるので、ここに残しておかないと後から引けない。
+    _created_pid_thread: Dict[int, str] = {}
+    _created_pid_thread_ts: Dict[int, float] = {}
     CREATED_RUN_BIND_TTL = 900.0
+    # B93: 作成 run が「セッションを作らずに」終了した時、pending を捨てるまでの猶予。
+    # CLI によってはセッション行を終了直前/直後に書くため、即座に捨てると policy が
+    # 正当なスレッドに付かなくなる（B66/B83 の逆方向の穴）。テストは env で 0 にする。
+    CREATED_RUN_UNBOUND_GRACE = 30.0
     # B92: 作成時に控える「直近に動きのあった既存スレッド」の範囲（秒）。
     # pending exec_policy の候補から既存スレッドを確実に外すために使う。
     CREATED_SNAPSHOT_RECENT_SEC = 3600.0
@@ -1788,6 +1797,9 @@ class ReplyDispatcher:
             rec["thread_id"] = thread.id
             rec["thread"] = thread
             cls._created_claimed[thread.id] = time.time()
+            # B93: pending exec_policy をこのスレッドへ直接適用できるよう pid → thread を残す
+            cls._created_pid_thread[int(proc.pid)] = thread.id
+            cls._created_pid_thread_ts[int(proc.pid)] = time.time()
             run = RunRecord(
                 thread_id=thread.id,
                 agent=thread.agent,
@@ -1845,6 +1857,66 @@ class ReplyDispatcher:
                 return None
             ids = rec.get("known_recent_ids")
             return list(ids) if ids is not None else None
+
+    @classmethod
+    def _created_unbound_grace(cls) -> float:
+        raw = (os.environ.get("AGENT_INBOX_CREATED_UNBOUND_GRACE") or "").strip()
+        if raw:
+            try:
+                return max(0.0, float(raw))
+            except ValueError:
+                pass
+        return cls.CREATED_RUN_UNBOUND_GRACE
+
+    @classmethod
+    def created_run_claimed_thread_ids(cls) -> set:
+        """作成 run が既に確保したスレッドIDの集合。
+
+        pending exec_policy のヒューリスティック束縛で、他の作成 run のスレッドを
+        横取りしないために使う（B93）。
+        """
+        with cls._lock:
+            now = time.time()
+            for tid, ts in list(cls._created_claimed.items()):
+                if now - ts > 3600:
+                    cls._created_claimed.pop(tid, None)
+            return set(cls._created_claimed)
+
+    @classmethod
+    def created_run_thread_id(cls, pid: int) -> Optional[str]:
+        """作成 run が対応付いたスレッドID（未対応付け・不明なら None）。"""
+        pid = int(pid)
+        now = time.time()
+        with cls._lock:
+            # 増え続けないよう TTL で掃除する（対応付けは1時間も要らない）
+            for key, ts in list(cls._created_pid_thread_ts.items()):
+                if now - ts > cls.CREATED_RUN_BIND_TTL:
+                    cls._created_pid_thread_ts.pop(key, None)
+                    cls._created_pid_thread.pop(key, None)
+            return cls._created_pid_thread.get(pid)
+
+    @classmethod
+    def created_run_tracked(cls, pid: int) -> bool:
+        """作成 run をまだ追跡しているか（対応付け待ちの一覧に居るか）。"""
+        with cls._lock:
+            return int(pid) in cls._created_runs
+
+    @classmethod
+    def created_run_finished_without_thread(cls, pid: int) -> bool:
+        """作成 run が「セッションを作らずに」終了したか（pending を捨てる判定）。
+
+        猶予（`CREATED_RUN_UNBOUND_GRACE`）を置くのは、CLI によってはセッション行を
+        終了直前/直後に書くため。即座に捨てると、正当なスレッドに policy が付かなくなる。
+        """
+        pid = int(pid)
+        with cls._lock:
+            rec = cls._created_runs.get(pid)
+            if rec is None or rec.get("thread_id") is not None:
+                return False
+            exited_at = rec.get("exited_at")
+        if exited_at is None:
+            return False
+        return (time.time() - float(exited_at)) >= cls._created_unbound_grace()
 
     @classmethod
     def has_unbound_created_runs(cls) -> bool:

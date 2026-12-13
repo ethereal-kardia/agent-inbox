@@ -254,6 +254,16 @@
   直近スレッドIDを `known_thread_ids` として pending に保存し候補から除外、時刻条件も要求時刻-2秒に。
   pytest 4件（誤吸い取り防止/新規へ束縛/1時間前のスレッド除外/旧レコード後方互換）。
 
+- [x] **B93 (bridge) 作成 run がセッションを作らず終了すると pending exec_policy が後続の無関係なスレッドへ漏れる（継続モードで発見・N3）**:
+  作成 CLI が認証エラー・不正モデル等でセッションを作らず終了すると pending は TTL 900s 残り、
+  候補条件が「作成要求時点で存在しなかった直近スレッド」だけなので次の作成スレッド（既定 yolo）が
+  readonly を吸い取っていた（実測: 隔離テストで `assert 'readonly' == 'yolo'`＝新規が readonly）。
+  pending に作成 run の `run_pid` を保存し、`created_run_thread_id(pid)`（pid→スレッド対応）を優先適用。
+  対応付けが無いまま終了した run は `CREATED_RUN_UNBOUND_GRACE`(既定30s, `AGENT_INBOX_CREATED_UNBOUND_GRACE`) 後に
+  pending を破棄しヒューリスティックへ流さない。ヒューリスティック候補からは他 run が確保済みの
+  スレッド（`created_run_claimed_thread_ids`）を除外。RunQueue のクラス変数を毎テスト初期化する `conftest.py` を追加
+  （テスト間漏れで既存 test_pending_policy_bind が落ちたため）。pytest 3件追加（漏れ防止/破棄/正常束縛維持）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
