@@ -104,9 +104,18 @@ class StateStore:
                 CREATE TABLE IF NOT EXISTS active_runs (
                     thread_id TEXT PRIMARY KEY,
                     pid INTEGER NOT NULL,
-                    started_at REAL NOT NULL
+                    started_at REAL NOT NULL,
+                    agent TEXT,
+                    log_path TEXT,
+                    cwd TEXT
                 )
             ''')
+            # B74: 再起動を跨いだ(adopted) run の終了を通知として残すため、
+            # 実行中 run の agent / log_path / cwd も持つ（既存DBは自動マイグレーション）
+            ar_cols = {row[1] for row in conn.execute("PRAGMA table_info(active_runs)").fetchall()}
+            for col in ("agent", "log_path", "cwd"):
+                if col not in ar_cols:
+                    conn.execute(f"ALTER TABLE active_runs ADD COLUMN {col} TEXT")
             # B68: 直近終了した run（スレッドごとに1行）。
             # メモリ上の _last_runs だけだと bridge 再起動で完了通知の根拠が消え、
             # 再起動前に終わった run が永久に通知されないため sqlite に残す。
@@ -385,22 +394,56 @@ class StateStore:
         with sqlite3.connect(self.db_path) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM run_queue").fetchone()[0])
 
-    def set_active_run(self, thread_id: str, pid: int, started_at: float) -> None:
+    def set_active_run(
+        self,
+        thread_id: str,
+        pid: int,
+        started_at: float,
+        agent: str | None = None,
+        log_path: str | None = None,
+        cwd: str | None = None,
+    ) -> None:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO active_runs (thread_id, pid, started_at) VALUES (?, ?, ?)",
-                (thread_id, int(pid), float(started_at)),
+                "INSERT OR REPLACE INTO active_runs "
+                "(thread_id, pid, started_at, agent, log_path, cwd) VALUES (?, ?, ?, ?, ?, ?)",
+                (thread_id, int(pid), float(started_at), agent, log_path, cwd),
             )
 
     def list_active_runs(self) -> list[dict]:
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(
-                "SELECT thread_id, pid, started_at FROM active_runs"
+                "SELECT thread_id, pid, started_at, agent, log_path, cwd FROM active_runs"
             ).fetchall()
         return [
-            {"thread_id": tid, "pid": int(pid), "started_at": started_at}
-            for tid, pid, started_at in rows
+            {
+                "thread_id": tid,
+                "pid": int(pid),
+                "started_at": started_at,
+                "agent": agent,
+                "log_path": log_path,
+                "cwd": cwd,
+            }
+            for tid, pid, started_at, agent, log_path, cwd in rows
         ]
+
+    def get_active_run(self, thread_id: str, pid: int | None = None) -> dict | None:
+        """実行中 run の行を取得する（pid 指定時は一致する行だけ）。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            if pid is None:
+                row = conn.execute(
+                    "SELECT thread_id, pid, started_at, agent, log_path, cwd "
+                    "FROM active_runs WHERE thread_id = ?",
+                    (thread_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT thread_id, pid, started_at, agent, log_path, cwd "
+                    "FROM active_runs WHERE thread_id = ? AND pid = ?",
+                    (thread_id, int(pid)),
+                ).fetchone()
+        return dict(row) if row is not None else None
 
     def delete_active_run(self, thread_id: str) -> None:
         with sqlite3.connect(self.db_path) as conn:

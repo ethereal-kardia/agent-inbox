@@ -109,6 +109,10 @@ async def lifespan(_app: FastAPI):
         ReplyDispatcher.adopt_persisted_runs(_queue_store)
         RunQueue.attach(_queue_store)
         if not os.environ.get("PYTEST_CURRENT_TEST"):
+            # B74: 引き継いだ run は reaper を持たないので、boot 時点で終了監視を張る。
+            # これが無いと「bridge 再起動を跨いだ run」の完了が通知対象に一切残らない。
+            for _row in ReplyDispatcher.adopted_runs():
+                ReplyDispatcher.watch_adopted_run(_row["thread_id"], _row["pid"])
             RunQueue.recover_stale()
     except Exception as exc:  # 復元失敗で bridge 自体を起動不能にしない
         print(f"[run_queue] persistence attach failed: {exc}", flush=True)

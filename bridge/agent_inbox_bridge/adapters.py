@@ -1,6 +1,6 @@
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import json
 import os
@@ -740,6 +740,8 @@ class ReplyDispatcher:
     _adopted: Dict[str, int] = {}
     # B72: 引き継いだ run の終了監視スレッドを二重に立てないための記録（thread_id -> pid）
     _adopted_watchers: Dict[str, int] = {}
+    # B74: watcher は1本だが、あとから渡された on_exit（キューの続行）を取りこぼさないための控え
+    _adopted_on_exit: Dict[str, Callable[[], None]] = {}
     # B70: 通知差分取得で返す終了 run 履歴の上限（DB 側はさらに pruning する）
     FINISHED_HISTORY_LIMIT = 500
     # B71: 実行中 run を cancel してから、実際にプロセスが終了するまでの間
@@ -796,17 +798,104 @@ class ReplyDispatcher:
             return cls._adopted.get(thread_id)
 
     @classmethod
+    def adopted_runs(cls) -> List[dict]:
+        """引き継いだ実行中 run の一覧（boot 時に終了監視を張るため）。"""
+        with cls._lock:
+            return [{"thread_id": tid, "pid": pid} for tid, pid in cls._adopted.items()]
+
+    @classmethod
+    def record_adopted_exit(
+        cls, thread_id: str, pid: int, exit_code: Optional[int] = None
+    ) -> Optional[RunRecord]:
+        """再起動を跨いだ(adopted) run の終了を「終了 run」として記録する。
+
+        B74: adopted run は reaper を持たないため、終了しても `_last_runs` /
+        `finished_runs` / `finished_run_history` のどこにも残らず、
+        `GET /runs?finished_only=true&since=` が 0 件になって完了通知(N1)が
+        永久に落ちていた。watcher が pid の終了を観測した時点で記録する。
+        exit_code は spawn していないので取れない（None のまま。推測しない）。
+        """
+        row: Optional[dict] = None
+        if cls._store is not None:
+            try:
+                row = cls._store.get_active_run(thread_id, pid)
+            except Exception:
+                row = None
+        now = time.time()
+        started_at = float(row["started_at"]) if row and row.get("started_at") is not None else now
+        log_path = (row or {}).get("log_path") or ""
+        if not log_path:
+            log_dir = os.environ.get("AGENT_INBOX_REPLY_LOG_DIR", "/tmp/agent-inbox-replies")
+            safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", thread_id)
+            log_path = os.path.join(log_dir, f"{safe_id}.log")
+        record = RunRecord(
+            thread_id=thread_id,
+            agent=(row or {}).get("agent") or "",
+            pid=pid,
+            started_at=started_at,
+            log_path=log_path,
+            cwd=(row or {}).get("cwd") or "",
+            proc=None,
+        )
+        record.finished_at = now
+        record.exit_code = exit_code
+        with cls._lock:
+            prev = cls._last_runs.get(thread_id)
+            if prev is not None and prev.finished_at is not None:
+                # 同じ run を二度記録しない／既により新しい終了 run がある場合は上書きしない
+                if prev.pid == pid or prev.finished_at >= now:
+                    return None
+            cls._last_runs[thread_id] = record
+        if cls._store is not None:
+            try:
+                cls._store.set_finished_run(
+                    thread_id=record.thread_id,
+                    agent=record.agent,
+                    pid=record.pid,
+                    started_at=record.started_at,
+                    finished_at=record.finished_at,
+                    exit_code=record.exit_code,
+                    log_path=record.log_path,
+                    cwd=record.cwd,
+                )
+                cls._store.set_finished_run_history(
+                    thread_id=record.thread_id,
+                    agent=record.agent,
+                    pid=record.pid,
+                    started_at=record.started_at,
+                    finished_at=record.finished_at,
+                    exit_code=record.exit_code,
+                    log_path=record.log_path,
+                    cwd=record.cwd,
+                )
+            except Exception:
+                pass
+            try:
+                cls._store.delete_active_run_if_pid(thread_id, pid)
+            except Exception:
+                pass
+        return record
+
+    @classmethod
     def watch_adopted_run(cls, thread_id: str, pid: int, on_exit=None) -> None:
         """引き継いだ run の終了を監視し、終わったら on_exit を呼ぶ（キューの続行用）。
 
         B72: 同じ (thread_id, pid) に対して watcher は1本だけ立てる。pump は
         「adopted run が走っている」間ずっと呼ばれ得るので、毎回スレッドを
         作ると /queue を連投したぶんだけ無駄に増える。
+        B74: 終了時は record_adopted_exit() で「終了 run」として記録する（通知の根拠）。
+        また watcher より後に渡された on_exit は `_adopted_on_exit` に控えて
+        watcher が拾う（boot 時に on_exit 無しで張り、後からキュー用の on_exit が
+        来ても取りこぼさない）。
         """
         with cls._lock:
             if cls._adopted_watchers.get(thread_id) == pid:
+                if on_exit is not None and thread_id not in cls._adopted_on_exit:
+                    cls._adopted_on_exit[thread_id] = on_exit
                 return
             cls._adopted_watchers[thread_id] = pid
+            if on_exit is not None:
+                cls._adopted_on_exit[thread_id] = on_exit
 
         def _watch():
             try:
@@ -815,17 +904,27 @@ class ReplyDispatcher:
                 with cls._lock:
                     if cls._adopted.get(thread_id) == pid:
                         cls._adopted.pop(thread_id, None)
+                try:
+                    cls.record_adopted_exit(thread_id, pid)
+                except Exception:
+                    pass
                 if cls._store is not None:
-                    cls._store.delete_active_run_if_pid(thread_id, pid)
-                if on_exit is not None:
                     try:
-                        on_exit()
+                        cls._store.delete_active_run_if_pid(thread_id, pid)
+                    except Exception:
+                        pass
+                with cls._lock:
+                    callback = cls._adopted_on_exit.pop(thread_id, None)
+                if callback is not None:
+                    try:
+                        callback()
                     except Exception:
                         pass
             finally:
                 with cls._lock:
                     if cls._adopted_watchers.get(thread_id) == pid:
                         cls._adopted_watchers.pop(thread_id, None)
+                        cls._adopted_on_exit.pop(thread_id, None)
 
         threading.Thread(target=_watch, daemon=True).start()
 
@@ -1157,7 +1256,14 @@ class ReplyDispatcher:
         # B55: 実行中 pid を永続化（bridge 再起動時の二重 dispatch 防止）
         if cls._store is not None:
             try:
-                cls._store.set_active_run(thread.id, proc.pid, record.started_at)
+                cls._store.set_active_run(
+                    thread.id,
+                    proc.pid,
+                    record.started_at,
+                    agent=thread.agent,
+                    log_path=log_path,
+                    cwd=cwd,
+                )
             except Exception:
                 pass
 

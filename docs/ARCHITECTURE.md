@@ -176,7 +176,17 @@ flowchart TB
 - 抑制: アプリが前面、または画面点灯中（`PowerManager.isInteractive`）は通知しない。抑制時も watermark は前進する。
 - タップで該当スレッドを開く（PendingIntent）。設定画面でON/OFF。
 - B68 で bridge 再起動を跨いだ終了 run も通知できるようになった（旧・既知の限界は解消）。
-  残る限界: bridge 再起動を跨い*で生き続けた* run（adopted）の終了は `_last_runs` に載らないため通知対象外。
+- B74: bridge 再起動を跨い*で生き続けた* run（adopted）の終了も通知対象になった。
+  adopted run は reaper を持たないため、以前は終了しても `_last_runs` / `finished_runs` /
+  `finished_run_history` のどこにも残らず、`finished_only` 差分が 0 件になって完了通知が
+  永久に落ちていた（隔離 :8766 実測: total=0、`active_runs` の孤児が1行残留）。
+  boot 時に `ReplyDispatcher.adopted_runs()` の全件へ watcher を張り、pid 終了の観測時に
+  `record_adopted_exit()` が終了 run として記録（`_last_runs` + 両テーブル）して
+  `active_runs` 行も消す。`active_runs` は `agent` / `log_path` / `cwd` 列を持つ（自動マイグレーション）。
+  exit_code は spawn していないため取れない（`null`。推測しない）。
+  既に新しい終了 run がある場合・同じ pid の二度目は記録しない（冪等）。
+  watcher は従来どおり `(thread_id, pid)` で1本に集約し、boot 後にキュー用の `on_exit` が
+  遅れて渡されても `_adopted_on_exit` 経由で呼ばれる（B72 のキュー継続と共存）。
   Doze 中は定期ワーカーがメンテナンスウィンドウまで遅延する（watermark 差分なので取りこぼしはしない）。
   ポーリング間隔より短い run も差分APIで次回観測時に拾える（B57 実測は `docs/B57_NOTIFICATIONS_20261212.md`）。
 
@@ -211,7 +221,7 @@ flowchart TB
 | 返信が 503 | エージェントCLIのパス | `agent-inbox-bridge doctor` で検出状況を確認。`HERMES_BIN` 等の環境変数を確認 |
 | キューが進まない | `GET /threads/{id}/queue` の `running` | 実行中 run の終了待ち。`POST /threads/{id}/cancel` で止めると reaper が次を pump する |
 | 再起動後にキューが残っている | ログの `[run_queue]` | 仕様どおり。`recover_stale()` が先頭を再 dispatch する。意図しない項目は `DELETE .../queue/{item_id}` |
-| 通知が来ない | 設定のON/OFF、OSの通知権限、画面オン | 画面オフ＋アプリ背景で15分待つ。bridge再起動前の終了も B68 以降は通知対象（adopted run の終了のみ対象外） |
+| 通知が来ない | 設定のON/OFF、OSの通知権限、画面オン | 画面オフ＋アプリ背景で15分待つ。bridge再起動前の終了・再起動を跨いで生き続けた run（adopted）の終了も B68/B74 以降は通知対象 |
 | 状態DBを壊した | — | サービス停止後、事前に backup API で取ったコピーを戻す。実DBを直接編集しない |
 
 バックアップ: python3 の sqlite backup API を使う（稼働中でも安全。`sqlite3` CLI はこのホストに未導入）:

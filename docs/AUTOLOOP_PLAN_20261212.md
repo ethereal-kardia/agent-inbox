@@ -143,7 +143,13 @@
 - [x] **B73 (bridge) キューの先頭が起動失敗すると後続が永久に止まる（継続モードで発見）**: `RunQueue.pump()` は
   失敗項目を捨てたうえで例外を投げていたため、走っている run が無い瞬間は誰も pump を呼び直さず後続が残った
   （実測: 隔離 :8766 で先頭 spawn 失敗 → `total=1` / `running=false` の孤児、後続は未実行）。失敗項目を捨てた後も
-  次の先頭を試すよう修正し、`POST /queue` の `status` は「今回積んだ項目が dispatch されたか」で判定する。pytest 5件。
+  失敗項目を捨てた後も次の先頭を試すよう修正し、`POST /queue` の `status` は「今回積んだ項目が dispatch されたか」で判定する。pytest 5件。
+- [x] **B74 (bridge) 再起動を跨いだ run(adopted) の終了が通知されない（継続モードで発見）**: adopted run は reaper を
+  持たないため、終了しても `_last_runs` / `finished_runs` / `finished_run_history` に何も残らず、
+  `GET /runs?finished_only=true&since=` が 0 件で N1 完了通知が永久に落ちていた（実測: 隔離 :8766 で total=0、
+  `active_runs` の孤児1行）。boot 時に全 adopted run へ watcher を張り、終了観測で
+  `record_adopted_exit()` が終了 run として記録（exit_code は取れないので null）。`active_runs` に
+  agent/log_path/cwd を追加（自動マイグレーション）。pytest 5件＋以前のスキーマテスト更新。
 
 ## 禁止事項（昨日の反省）
 
