@@ -28,7 +28,7 @@ class ThreadSummary(BaseModel):
 
 class ThreadMessage(BaseModel):
     id: str
-    role: Literal["user", "assistant", "tool", "system", "thinking"]
+    role: Literal["user", "assistant", "tool", "system", "thinking", "notification"]
     content: str
     tool_name: Optional[str] = None
     timestamp: str

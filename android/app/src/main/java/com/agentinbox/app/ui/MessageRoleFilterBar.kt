@@ -28,7 +28,9 @@ fun filterThreadMessages(
 ): List<ThreadMessage> {
     return when (filter) {
         MessageRoleFilter.ALL -> messages
-        MessageRoleFilter.CONVERSATION -> messages.filter { it.role == "user" || it.role == "assistant" }
+        MessageRoleFilter.CONVERSATION -> messages.filter {
+            it.role == "user" || it.role == "assistant" || it.role == "notification"
+        }
         MessageRoleFilter.TOOLS -> messages.filter { isToolOrThinkingRole(it.role) }
     }
 }

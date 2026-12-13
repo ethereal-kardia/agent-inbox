@@ -40,4 +40,20 @@ class MessageRoleFilterTest {
         assertEquals(listOf("2", "3"), filterThreadMessages(sample, MessageRoleFilter.TOOLS).map { it.id })
         assertEquals(2, countToolOrThinkingMessages(sample))
     }
+
+    @Test
+    fun notificationRoleStaysInConversationButNeverInTools() {
+        val sample = listOf(
+            msg("1", "user"),
+            msg("2", "notification"),
+            msg("3", "tool")
+        )
+        // 内部通知はユーザー発話の代わりに会話ビューへ出る（自分の発言に見せない）
+        assertEquals(
+            listOf("1", "2"),
+            filterThreadMessages(sample, MessageRoleFilter.CONVERSATION).map { it.id }
+        )
+        assertEquals(listOf("3"), filterThreadMessages(sample, MessageRoleFilter.TOOLS).map { it.id })
+        assertFalse(isToolOrThinkingRole("notification"))
+    }
 }

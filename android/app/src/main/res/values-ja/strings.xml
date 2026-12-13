@@ -19,6 +19,7 @@
     <string name="filter_running">実行中</string>
     <string name="empty_inbox">メッセージがありません</string>
     <string name="select_thread_prompt">スレッドを選択</string>
+    <string name="notification_label">通知</string>
     <string name="tool_output">ツール出力</string>
     <string name="status_running">実行中</string>
     <string name="status_waiting">待機中</string>

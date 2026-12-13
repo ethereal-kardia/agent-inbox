@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -1436,7 +1437,7 @@ private fun ThreadDetailPane(
         countToolOrThinkingMessages(detail.messages)
     }
     val conversationMessageCount = remember(detail.messages) {
-        detail.messages.count { it.role == "user" || it.role == "assistant" }
+        detail.messages.count { it.role == "user" || it.role == "assistant" || it.role == "notification" }
     }
 
     var showInChatSearch by remember(detail.id) { mutableStateOf(initialSearchQuery.isNotBlank()) }
@@ -1918,7 +1919,7 @@ private fun MessageItem(
                 }
             }
         }
-        "tool", "system" -> {
+        "tool", "system", "notification" -> {
             var expanded by remember(message.id, isSearchMatch) { mutableStateOf(isSearchMatch) }
             Card(
                 colors = CardDefaults.cardColors(
@@ -1936,14 +1937,18 @@ private fun MessageItem(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            Icons.Default.Build,
+                            if (message.role == "notification") Icons.Default.Notifications else Icons.Default.Build,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = message.toolName ?: stringResource(R.string.tool_output),
+                            text = if (message.role == "notification") {
+                                stringResource(R.string.notification_label)
+                            } else {
+                                message.toolName ?: stringResource(R.string.tool_output)
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f)
