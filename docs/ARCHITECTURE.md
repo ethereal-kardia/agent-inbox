@@ -118,6 +118,14 @@ flowchart TB
   （実測: bulk-state 直後の詳細 `exec_policy=yolo` / 返信 argv に `--yolo`）。対象はリクエストに含まれる
   実在スレッドだけに限り、無関係なスレッドへは紐付けない。明示 `exec_policy` を含む patch は従来どおり patch が勝つ。
 
+- `PATCH /api/v1/threads/{id}/state` と bulk-state の状態書き込みは 1文の UPSERT
+  （`ON CONFLICT(thread_id) DO UPDATE SET <指定列のみ>`）で行う。以前は SELECT → Python マージ →
+  `INSERT OR REPLACE` だったため、同じスレッドへの2つの PATCH（例: 画面を開いた時の `unread=false` と
+  ポリシー変更の `exec_policy=readonly`）が並行すると両方が同じ古い行を読み、後勝ちで片方の列が
+  消えていた（実測: 別フィールドへの並行 PATCH 30ラウンド中21回で `exec_policy` が `yolo` に戻り、
+  返信 argv が `--yolo`＝要求した readonly が効かない。2026-12-14 修正・B95。修正後は 0/30 で
+  `readonly` のまま、argv は `-t …`）。
+
 解決表（`adapters.py: resolve_exec_flags` の実装。実バイナリの `--help` で確認したフラグのみ使用）:
 
 | agent | 要求 | 実効 | 追加 argv | 備考 |

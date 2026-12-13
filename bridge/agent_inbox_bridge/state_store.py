@@ -283,77 +283,79 @@ class StateStore:
             return result
 
     def update_thread_state(self, thread_id: str, patch: ThreadStatePatch) -> dict:
-        with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.execute(
-                "SELECT unread, starred, archived, labels_json, updated_at, pinned, custom_title, note, snooze_until, exec_policy FROM thread_states WHERE thread_id = ?",
-                (thread_id,)
-            )
-            row = cursor.fetchone()
-            existing = {}
-            if row:
-                unread, starred, archived, labels_json, updated_at, pinned, custom_title, note, snooze_until, exec_policy = row
-                existing = {
-                    "unread": bool(unread) if unread is not None else None,
-                    "starred": bool(starred) if starred is not None else None,
-                    "archived": bool(archived) if archived is not None else None,
-                    "labels": json.loads(labels_json) if labels_json else None,
-                    "updated_at": updated_at,
-                    "pinned": bool(pinned) if pinned is not None else None,
-                    "custom_title": custom_title,
-                    "note": note,
-                    "snooze_until": snooze_until,
-                    "exec_policy": _normalize_exec_policy(exec_policy),
-                }
+        """1スレッドの状態を原子的に更新する（指定された列だけを書く）。
 
-            # Merge patch values
-            new_unread = patch.unread if patch.unread is not None else existing.get("unread")
-            new_starred = patch.starred if patch.starred is not None else existing.get("starred")
-            new_archived = patch.archived if patch.archived is not None else existing.get("archived")
-            new_labels = patch.labels if patch.labels is not None else existing.get("labels")
-            new_pinned = patch.pinned if patch.pinned is not None else existing.get("pinned")
-            if patch.custom_title is not None:
-                cleaned_title = patch.custom_title.strip()
-                new_custom_title = cleaned_title if cleaned_title else None
-            else:
-                new_custom_title = existing.get("custom_title")
-            if patch.note is not None:
-                cleaned_note = patch.note.strip()
-                new_note = cleaned_note if cleaned_note else None
-            else:
-                new_note = existing.get("note")
-            
-            # Handle snooze_until
-            if patch.snooze_until is not None:
-                cleaned_snooze = patch.snooze_until.strip()
-                new_snooze_until = cleaned_snooze if cleaned_snooze else None
-            else:
-                new_snooze_until = existing.get("snooze_until")
-            if patch.exec_policy is not None:
-                new_exec_policy = _normalize_exec_policy(patch.exec_policy)
-            else:
-                new_exec_policy = existing.get("exec_policy") or DEFAULT_EXEC_POLICY
-            new_updated_at = time.time()
+        旧実装は SELECT → Python 側でマージ → INSERT OR REPLACE だった。2つの
+        PATCH（例: 画面を開いた時の unread=false と、ポリシー変更の exec_policy）が
+        同時に来ると両方が同じ古い行を読み、後勝ちで片方の列が失われていた
+        （実測: 別フィールドへの並行 PATCH 300回で 269回どちらかが消えた）。
+        N3 ではこれが「readonly にした直後に unread 更新が来て yolo に戻る」＝
+        意図しない全権限実行になるため、1文の UPSERT にして競合をなくす。
+        """
+        assignments: list[tuple[str, object]] = []
+        if patch.unread is not None:
+            assignments.append(("unread", int(bool(patch.unread))))
+        if patch.starred is not None:
+            assignments.append(("starred", int(bool(patch.starred))))
+        if patch.archived is not None:
+            assignments.append(("archived", int(bool(patch.archived))))
+        if patch.labels is not None:
+            assignments.append(("labels_json", json.dumps(patch.labels)))
+        if patch.pinned is not None:
+            assignments.append(("pinned", int(bool(patch.pinned))))
+        if patch.custom_title is not None:
+            cleaned_title = patch.custom_title.strip()
+            # 空文字は「クリア」なので NULL を書く（列を省略すると保持になる）
+            assignments.append(("custom_title", cleaned_title or None))
+        if patch.note is not None:
+            cleaned_note = patch.note.strip()
+            assignments.append(("note", cleaned_note or None))
+        if patch.snooze_until is not None:
+            cleaned_snooze = patch.snooze_until.strip()
+            assignments.append(("snooze_until", cleaned_snooze or None))
+        if patch.exec_policy is not None:
+            assignments.append(("exec_policy", _normalize_exec_policy(patch.exec_policy)))
 
+        now = time.time()
+        columns = ["thread_id", "updated_at", "exec_policy"]
+        values: list[object] = [thread_id, now, DEFAULT_EXEC_POLICY]
+        for column, value in assignments:
+            # updated_at / exec_policy は上の初期値があるので、同じ列は上書きする
+            if column in columns:
+                values[columns.index(column)] = value
+            else:
+                columns.append(column)
+                values.append(value)
+        placeholders = ", ".join("?" for _ in columns)
+        # 競合時は「今回指定された列だけ」を置き換える（他列は既存値を保つ）
+        set_clause = ", ".join(f"{column} = excluded.{column}" for column, _ in assignments)
+        set_clause = f"updated_at = excluded.updated_at, {set_clause}" if set_clause else "updated_at = excluded.updated_at"
+
+        with sqlite3.connect(self.db_path, timeout=10.0) as conn:
             conn.execute(
-                """
-                INSERT OR REPLACE INTO thread_states 
-                (thread_id, unread, starred, archived, labels_json, updated_at, pinned, custom_title, note, snooze_until, exec_policy) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (thread_id, new_unread, new_starred, new_archived, json.dumps(new_labels), new_updated_at, new_pinned, new_custom_title, new_note, new_snooze_until, new_exec_policy)
+                f"INSERT INTO thread_states ({', '.join(columns)}) VALUES ({placeholders}) "
+                f"ON CONFLICT(thread_id) DO UPDATE SET {set_clause}",
+                values,
             )
-            return {
-                "unread": new_unread,
-                "starred": new_starred,
-                "archived": new_archived,
-                "labels": new_labels,
-                "updated_at": new_updated_at,
-                "pinned": new_pinned,
-                "custom_title": new_custom_title,
-                "note": new_note,
-                "snooze_until": new_snooze_until,
-                "exec_policy": new_exec_policy,
-            }
+            # 戻り値は同じトランザクション内で読み直す（並行更新の結果を返す）
+            row = conn.execute(
+                "SELECT unread, starred, archived, labels_json, updated_at, pinned, custom_title, note, snooze_until, exec_policy "
+                "FROM thread_states WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchone()
+        unread, starred, archived, labels_json, updated_at, pinned, custom_title, note, snooze_until, exec_policy = row
+        return {
+            "unread": bool(unread) if unread is not None else None,
+            "starred": bool(starred) if starred is not None else None,
+            "archived": bool(archived) if archived is not None else None,
+            "labels": json.loads(labels_json) if labels_json else None,
+            "updated_at": updated_at,
+            "pinned": bool(pinned) if pinned is not None else None,
+            "custom_title": custom_title,
+            "note": note,
+            "snooze_until": snooze_until,
+            "exec_policy": _normalize_exec_policy(exec_policy),
+        }
 
     PENDING_EXEC_POLICIES_KEY = "pending_exec_policies_json"
     PENDING_EXEC_POLICY_TTL = 900.0

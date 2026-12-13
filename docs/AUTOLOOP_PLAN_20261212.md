@@ -272,6 +272,13 @@
   dispatch 時に確定した `RunRecord` で記録し、最新1件はスレッドの最新 run のまま維持。
   pytest 3件（`test_finished_run_record.py`）＋隔離 :8766 E2E（reply→queue で 2 run とも履歴）。
 
+- [x] **B95 (bridge) 状態 PATCH の並行競合で exec_policy が yolo に戻る（継続モードで発見・N3）**:
+  `update_thread_state` が SELECT → Python マージ → `INSERT OR REPLACE` だったため、同じスレッドへの
+  2つの PATCH（画面を開いた時の `unread=false` と `exec_policy=readonly`）が並行すると片方の列が消えた
+  （実測: store 直叩き 300回中 269回、隔離 :8766 の HTTP 30ラウンド中 21ラウンドで
+  `exec_policy=yolo` に戻り、返信 argv が `--yolo`）。1文の UPSERT（指定列だけ更新）にして競合をなくす。
+  戻り値も同一トランザクションで読み直す。pytest 4件（`test_thread_state_atomic.py`）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
