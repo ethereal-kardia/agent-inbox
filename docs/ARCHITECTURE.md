@@ -296,6 +296,14 @@ flowchart TB
   不一致なら adopt せず「停止中に終わった run」として記録して行を捨てるので、
   無関係プロセスを実行中と誤表示せず（`/reply` 409 で詰まらない）、その終了時に偽の完了通知も出さない。
   `start_ticks` が `NULL` の古い行（B82 以前）は従来どおり adopt し、起動時刻を補完して次回から検証する。
+- B94: 終了直後に同じスレッドへ次の run が載ると、先の run の完了が履歴から消えていた。
+  reaper は終了後にロックを取ってから `_runs[thread.id]` を引き直していたが、`is_running()` は
+  終了済み proc を `_active_procs` から即座に外すため、ロック前の後始末（log close・一時 query file の
+  unlink）中に `/reply` が入ると新しい run が同じキーへ載り、`record.proc is proc` が False になって
+  先の run を `finished_runs` / `finished_run_history` に書かなかった。現在は dispatch 時に確定した
+  `RunRecord` を使って記録し、スレッドの「最新1件」（`_last_runs` / `finished_runs` 行）は
+  そのスレッドの最新 run のまま維持する（古い run で巻き戻さない）。pytest は
+  `test_finished_run_record.py`（reaper のロック前処理で止めて window を確定再現）。
 
 ## 実行中 run の見え方（adopted も含む）（B78）
 

@@ -1639,31 +1639,47 @@ class ReplyDispatcher:
                         os.unlink(temp_query_file)
                     except OSError:
                         pass
-                with cls._lock:
-                    if cls._active_procs.get(thread.id) is proc:
-                        cls._active_procs.pop(thread.id, None)
-                    record = cls._runs.get(thread.id)
-                    if record is not None and record.proc is proc:
-                        # B71: cancel 待ちフラグも run の終了で解除する
-                        cls._cancelling.pop(thread.id, None)
+                # B94: 終了記録は「この dispatch の record」で行う。従来はここで
+                # `_runs[thread.id]` を引き直していたが、`is_running()` は終了済み proc を
+                # `_active_procs` から即座に外すため、終了直後〜本 reaper がロックを取るまでの
+                # 間（unlink 等はロックの前）に /reply が入ると新しい run が同じキーへ載り、
+                # 古い run の完了が finished_runs / finished_run_history に残らなかった
+                # （＝完了通知(N1)が永久に落ちる）。record は dispatch 時点で確定している。
+                finished_run: Optional[RunRecord] = None
+                if record.finished_at is None:
+                    with cls._lock:
+                        if cls._active_procs.get(thread.id) is proc:
+                            cls._active_procs.pop(thread.id, None)
                         record.finished_at = time.time()
                         record.exit_code = proc.returncode
-                        # 終了後も「完了/失敗」を表示できるよう直近runとして保持
-                        cls._last_runs[thread.id] = record
-                        cls._runs.pop(thread.id, None)
+                        if cls._runs.get(thread.id) is record:
+                            # 通常経路: このスレッドの最新 run はこの run
+                            cls._last_runs[thread.id] = record
+                            cls._runs.pop(thread.id, None)
+                            cls._cancelling.pop(thread.id, None)
+                        else:
+                            # 後から別の run が載っている。最新状態はそちらに任せ、
+                            # この run は「終了 run」として履歴にだけ記録する。
+                            # 直近1件（_last_runs）を古い run で巻き戻さない。
+                            if cls._last_runs.get(thread.id) is None:
+                                cls._last_runs[thread.id] = record
+                    finished_run = record
                 # B68: 直近終了 run を sqlite にも残す（再起動後の完了通知を落とさない）
-                if record is not None and record.proc is proc and cls._store is not None:
+                if finished_run is not None and cls._store is not None:
                     try:
-                        cls._store.set_finished_run(
-                            thread_id=record.thread_id,
-                            agent=record.agent,
-                            pid=record.pid,
-                            started_at=record.started_at,
-                            finished_at=record.finished_at,
-                            exit_code=record.exit_code,
-                            log_path=record.log_path,
-                            cwd=record.cwd,
-                        )
+                        # 履歴は常に残す。スレッドごと1行の最新行は、自分が最新の時だけ書く
+                        # （B94: より新しい終了 run の行を古い run で上書きしない）。
+                        if cls._last_runs.get(thread.id) is record:
+                            cls._store.set_finished_run(
+                                thread_id=record.thread_id,
+                                agent=record.agent,
+                                pid=record.pid,
+                                started_at=record.started_at,
+                                finished_at=record.finished_at,
+                                exit_code=record.exit_code,
+                                log_path=record.log_path,
+                                cwd=record.cwd,
+                            )
                         # B70: 通知の差分取得用に履歴（同一スレッドで複数）も残す
                         cls._store.set_finished_run_history(
                             thread_id=record.thread_id,

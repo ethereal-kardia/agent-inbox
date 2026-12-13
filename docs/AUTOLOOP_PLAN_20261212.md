@@ -264,6 +264,14 @@
   スレッド（`created_run_claimed_thread_ids`）を除外。RunQueue のクラス変数を毎テスト初期化する `conftest.py` を追加
   （テスト間漏れで既存 test_pending_policy_bind が落ちたため）。pytest 3件追加（漏れ防止/破棄/正常束縛維持）。
 
+- [x] **B94 (bridge) run 終了直後に次の run が載ると先の完了記録が消える（継続モードで発見・N1）**:
+  reaper が終了後に `_runs[thread.id]` を引き直して「自分の proc か」を判定していたため、
+  ロック前の後始末中に `/reply` が入って `_runs` が新しい run に置き換わると、先の run を
+  `finished_runs` / `finished_run_history` に書かず、`/runs?finished_only=true&since=` から
+  落ちて完了通知(N1)が出なかった（実測: 確定再現テストで history に2本目だけが残った）。
+  dispatch 時に確定した `RunRecord` で記録し、最新1件はスレッドの最新 run のまま維持。
+  pytest 3件（`test_finished_run_record.py`）＋隔離 :8766 E2E（reply→queue で 2 run とも履歴）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
