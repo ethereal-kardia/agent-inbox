@@ -1093,6 +1093,30 @@ class ReplyDispatcher:
         return False
 
     @classmethod
+    def wait_until_stopped(cls, thread_id: str, timeout: Optional[float] = None) -> bool:
+        """スレッドの run が実際に終了するまで待つ（終了したら True）。
+
+        B79: `cancel()` は B71 以降「シグナルを送るだけ」なので、シグナル直後に
+        セッションDBを書き換える操作（rewind）を行うと、まだ生きている CLI が
+        切り詰めた後でターン末尾のメッセージを書き戻す（実測: rewind が
+        200 removed_count=1 を返した直後に assistant メッセージが復活）。
+        shutdown 中のプロセスが DB を触らないことを保証するため、
+        `is_running()` が False になる（＝reaper/watcher が終了を観測した）まで
+        0.1s 間隔でポーリングする。
+
+        SIGTERM を無視する CLI は cancel 側の escalation（`CANCEL_KILL_GRACE`）が
+        猶予後に SIGKILL するので、既定 timeout（猶予+3秒）内に終わる。
+        タイムアウトしても False を返すだけで何も殺さない（呼び出し側が拒否判断する）。
+        """
+        limit = timeout if timeout is not None else cls.CANCEL_KILL_GRACE + 3.0
+        deadline = time.time() + max(0.0, limit)
+        while time.time() < deadline:
+            if not cls.is_running(thread_id):
+                return True
+            time.sleep(0.1)
+        return not cls.is_running(thread_id)
+
+    @classmethod
     def _schedule_kill_escalation(cls, thread_id: str, proc) -> None:
         """SIGTERM を無視する run を一定時間後に SIGKILL する（スレッドの詰まり防止）。"""
         grace = cls.CANCEL_KILL_GRACE

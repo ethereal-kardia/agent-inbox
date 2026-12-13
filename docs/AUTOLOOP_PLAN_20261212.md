@@ -174,6 +174,14 @@
   `RunRecord` を組み立て `adopted_pid` の生存で判定し、`/threads/{id}/run` は生きた adopted を優先する。
   pytest 6件＋隔離 :8766 E2E（SIGKILL→再起動→adopt で running=true 実測）。
 
+- [x] **B79 (bridge) rewind が実行中 run と競合して切り詰めが書き戻される（継続モードで発見）**:
+  B71 で cancel は「シグナル送信のみ」になったのに、`POST /threads/{id}/rewind` は cancel 直後に
+  セッションDBを切り詰めていたため、shutdown 中の CLI がターン末尾のメッセージを書き戻した
+  （実測: 200 `removed_count=1` / 0.01s、直後 `running=true`、切り詰め対象の assistant が active に復活）。
+  `ReplyDispatcher.wait_until_stopped()`（0.1s ポーリング、既定 `CANCEL_KILL_GRACE`+3s、
+  `AGENT_INBOX_REWIND_WAIT_SEC` で短縮可）で実終了を待ち、猶予内に止まらなければ DB を触らず 409。
+  pytest 4件＋隔離 :8766 E2E（実DBコピー・TERM無視の偽hermes 2s → rewind 2.10s / late 0件）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

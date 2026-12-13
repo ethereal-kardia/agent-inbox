@@ -167,6 +167,14 @@ flowchart TB
   B75 以降は `/proc/<pid>/cmdline` を読み、argv のどれかの basename が agent バイナリ名
   （`hermes` / `hermes-inbox-shim` / `agy` / `opencode`、`*_BIN` の basename も可）であることを
   要求する。判定できないプロセスは殺さず `[cancel] skip pid …` をログに残す（誤殺より取りこぼしを選ぶ）。
+- rewind は「run が実際に終わってから」セッションDBを切り詰める（B79）。
+  `POST .../rewind` は cancel を投げたあと `ReplyDispatcher.wait_until_stopped()`（`is_running` が
+  false になるまで 0.1s 間隔でポーリング、既定 `CANCEL_KILL_GRACE`+3秒 =
+  `AGENT_INBOX_REWIND_WAIT_SEC` で短縮可）で待つ。猶予内に止まらなければ DB を触らず **409**。
+  従来はシグナル直後に切り詰めており、shutdown 中の CLI がターン末尾の assistant メッセージを
+  書き戻して「rewind したのに返信が復活」していた（実測: 200 `removed_count=1` の直後、
+  `running=true`、切り詰め対象メッセージが active に戻る）。キューに項目が残っているスレッドでは
+  終了後に次の run が自動で走るため、その間の rewind は 409 になる（queue は触らない）。
 
 ## 完了通知（Android）
 

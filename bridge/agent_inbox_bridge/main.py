@@ -1173,6 +1173,17 @@ def get_thread_run(
     return ThreadRunStatus(**info)
 
 
+def _rewind_stop_timeout() -> float:
+    """rewind が run の終了を待つ上限秒（テスト用に env で短縮できる）。"""
+    raw = (os.environ.get("AGENT_INBOX_REWIND_WAIT_SEC") or "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return ReplyDispatcher.CANCEL_KILL_GRACE + 3.0
+
+
 @app.post("/api/v1/threads/{thread_id}/rewind", response_model=ThreadRewindResponse)
 def rewind_thread(
     thread_id: str,
@@ -1188,6 +1199,15 @@ def rewind_thread(
             detail="Rewind is currently supported for Hermes sessions only",
         )
     ReplyDispatcher.cancel(summary)
+    # B79: cancel は「シグナルを送るだけ」なので（B71）、直後にセッションDBを切り詰めると
+    # まだ生きている CLI がターン末尾のメッセージを書き戻す（実測: 200 removed_count=1 の
+    # 1秒後に assistant メッセージが復活）。プロセスが実際に終了するまで待ち、
+    # 猶予内に終わらなければ DB を触らず 409 で拒否する（fail-closed）。
+    if not ReplyDispatcher.wait_until_stopped(thread_id, timeout=_rewind_stop_timeout()):
+        raise HTTPException(
+            status_code=409,
+            detail="Thread is still running; retry after the run stops",
+        )
     try:
         removed = HermesAdapter.rewind_to_message(
             summary.external_id,
