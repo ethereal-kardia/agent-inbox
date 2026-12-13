@@ -138,6 +138,11 @@ flowchart TB
   先行 run が `_active_procs` から外れて cancel できなくなる事故を防ぐ。
   Android 側は `status=="running"` / `runStatus.running` で `/queue` に振り分けるので通常は 409 にならない
   （状態が古い端末からの連投だけがここで止まる）。
+- cancel は「シグナルを送った時点」ではなく「プロセスが実際に終了した時点」で running が false になる（B71）。
+  `POST .../cancel` は `_active_procs` / `_adopted` から即座に外さず SIGTERM を送り、reaper（または watcher）が
+  終了を観測してから外す。これにより cancel 直後の `/reply` は 409、キュー先頭の pump は待機になり、
+  shutdown 中の CLI と同じセッションに2本目が重ならない。SIGTERM を無視する CLI は
+  `CANCEL_KILL_GRACE`（既定5秒。2回目の cancel は即時）で SIGKILL するのでスレッドが詰まらない。
 
 ## 完了通知（Android）
 

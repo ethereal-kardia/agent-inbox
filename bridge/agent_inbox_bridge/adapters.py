@@ -740,6 +740,12 @@ class ReplyDispatcher:
     _adopted: Dict[str, int] = {}
     # B70: 通知差分取得で返す終了 run 履歴の上限（DB 側はさらに pruning する）
     FINISHED_HISTORY_LIMIT = 500
+    # B71: 実行中 run を cancel してから、実際にプロセスが終了するまでの間
+    # （shutdown 中）を記録する。ここを空にすると is_running が即 False になり、
+    # 同じセッションに対して2本目の run が spawn されてセッションDBを壊す。
+    _cancelling: Dict[str, float] = {}
+    # SIGTERM を無視する CLI でも永久に詰まらないよう、この秒数後に SIGKILL へ escalate する
+    CANCEL_KILL_GRACE = 5.0
     _store = None
 
     @classmethod
@@ -895,50 +901,92 @@ class ReplyDispatcher:
         if adopted is not None:
             if _pid_alive(adopted):
                 return True
-            # 引き継いだ run も終わっている
+            # 引き継いだ run も終わっている（cancel 後など）。ここで掃除する
             with cls._lock:
                 if cls._adopted.get(thread_id) == adopted:
                     cls._adopted.pop(thread_id, None)
+                cls._cancelling.pop(thread_id, None)
+            if cls._store is not None:
+                try:
+                    cls._store.delete_active_run_if_pid(thread_id, adopted)
+                except Exception:
+                    pass
         return False
+
+    @classmethod
+    def _schedule_kill_escalation(cls, thread_id: str, proc) -> None:
+        """SIGTERM を無視する run を一定時間後に SIGKILL する（スレッドの詰まり防止）。"""
+        grace = cls.CANCEL_KILL_GRACE
+
+        def _escalate():
+            try:
+                proc.wait(timeout=grace)
+                return  # 自力で終了した
+            except Exception:
+                pass
+            if proc.poll() is not None:
+                return
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_escalate, daemon=True).start()
 
     @classmethod
     def cancel(cls, thread: ThreadSummary) -> bool:
         cancelled = False
+        # B71: ここで _active_procs から外さない。プロセスが実際に終了するまでは
+        # 実行中として扱い、reaper が pop する（cancel 直後の二重 dispatch 防止）。
         with cls._lock:
-            proc = cls._active_procs.pop(thread.id, None)
+            proc = cls._active_procs.get(thread.id)
+            already = thread.id in cls._cancelling
         # 実行中（poll() is None）のときだけシグナルを送る。既に終了していれば送る相手はいない。
         if proc is not None and proc.poll() is None:
+            # 2回目の cancel は即 SIGKILL（1回目は SIGTERM）
+            sig = signal.SIGKILL if already else signal.SIGTERM
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                os.killpg(os.getpgid(proc.pid), sig)
                 cancelled = True
             except ProcessLookupError:
                 pass
             except Exception:
                 try:
-                    proc.terminate()
+                    if sig == signal.SIGKILL:
+                        proc.kill()
+                    else:
+                        proc.terminate()
                     cancelled = True
                 except Exception:
                     pass
+            if cancelled and not already:
+                with cls._lock:
+                    cls._cancelling[thread.id] = time.time()
+                cls._schedule_kill_escalation(thread.id, proc)
 
-        # B55: 再起動を跨いで生きている run は _active_procs に居ないので別途止める
+        # B55: 再起動を跨いで生きている run は _active_procs に居ないので別途止める。
+        # B71: ここでも _adopted を即座に消さない（消すと cancel 直後に二重 dispatch される）。
+        # 生存確認は is_running() / watcher が行い、死んだら掃除する。
         adopted = cls.adopted_pid(thread.id)
-        if adopted is not None:
+        if adopted is not None and _pid_alive(adopted):
+            sig = signal.SIGKILL if already else signal.SIGTERM
             try:
-                os.killpg(os.getpgid(adopted), signal.SIGTERM)
+                os.killpg(os.getpgid(adopted), sig)
                 cancelled = True
             except ProcessLookupError:
                 pass
             except Exception:
                 try:
-                    os.kill(adopted, signal.SIGTERM)
+                    os.kill(adopted, sig)
                     cancelled = True
                 except Exception:
                     pass
-            with cls._lock:
-                if cls._adopted.get(thread.id) == adopted:
-                    cls._adopted.pop(thread.id, None)
-            if cls._store is not None:
-                cls._store.delete_active_run_if_pid(thread.id, adopted)
+            if cancelled and not already:
+                with cls._lock:
+                    cls._cancelling[thread.id] = time.time()
 
         if not cancelled and thread.external_id:
             try:
@@ -1116,6 +1164,8 @@ class ReplyDispatcher:
                         cls._active_procs.pop(thread.id, None)
                     record = cls._runs.get(thread.id)
                     if record is not None and record.proc is proc:
+                        # B71: cancel 待ちフラグも run の終了で解除する
+                        cls._cancelling.pop(thread.id, None)
                         record.finished_at = time.time()
                         record.exit_code = proc.returncode
                         # 終了後も「完了/失敗」を表示できるよう直近runとして保持

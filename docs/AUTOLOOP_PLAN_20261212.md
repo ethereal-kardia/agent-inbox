@@ -130,6 +130,11 @@
   （同じスレッドで複数・スレッド20件/全体500件に pruning）を追加し、`finished_runs()` が
   `_last_runs` と履歴をマージして返す。`/threads/{id}/run` は従来どおり最新1件。
   pytest 追加（3本全件/再起動復帰/中間の差分/履歴 pruning・冪等）。
+- [x] **B71 (bridge) cancel 直後の二重 dispatch 防止（継続モードで発見）**: `cancel()` が `_active_procs` から
+  即座に外していたため、SIGTERM を受けた CLI がまだ生きている間に同じスレッドへ `/reply`（またはキュー先頭の
+  自動 dispatch）が走り、同一セッションに2プロセスが重なっていた（実測: cancel 直後の reply が 202、run が2.56秒重複）。
+  cancel はシグナル送信のみ行い、reaper（`is_running` / `_adopted` 含む）がプロセス終了を観測してから外す。
+  2回目 cancel は即 SIGKILL、`CANCEL_KILL_GRACE`(5s) で1回目から escalate（TERM 無視の CLI で詰まらない）。pytest 5件。
 
 ## 禁止事項（昨日の反省）
 
