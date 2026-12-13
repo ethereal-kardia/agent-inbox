@@ -101,6 +101,55 @@ def _clean_line(text: str, max_len: int) -> str:
     return " ".join((text or "").split())[:max_len]
 
 
+# 一覧・単票で同じ列と式を使う（件数やタイトル規則が経路でズレないように）。
+_HERMES_THREAD_SELECT = """
+    SELECT
+        s.id, s.display_name, s.title, s.cwd,
+        s.last_activity_at, s.started_at, s.last_read_at,
+        s.message_count, s.ended_at, s.archived, s.pinned,
+        s.last_activity_description,
+        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND TRIM(COALESCE(m.content, '')) <> '') AS visible_message_count,
+        (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS first_user_msg,
+        (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role IN ('assistant', 'user') ORDER BY m.id DESC LIMIT 1) AS last_msg
+    FROM sessions s
+"""
+
+
+def _hermes_thread_from_row(row, now: float) -> ThreadSummary:
+    """1行（sessions + 本文抜粋）を ThreadSummary に変換する。"""
+    sid = str(row["id"])
+    title = (
+        row["display_name"]
+        or row["title"]
+        or _clean_line(row["first_user_msg"] or "", 60)
+        or f"Hermes {sid[:12]}"
+    )
+    snippet = _clean_line(row["last_activity_description"] or row["last_msg"] or "", 120)
+    last_act = row["last_activity_at"]
+    status = (
+        "running"
+        if (row["ended_at"] is None and last_act and (now - float(last_act)) < 120)
+        else "idle"
+    )
+    msg_count = int(row["visible_message_count"] or 0)
+    unread = (row["last_read_at"] is None) and (msg_count > 0)
+    return ThreadSummary(
+        id=f"hermes:{sid}",
+        agent="hermes",
+        external_id=sid,
+        title=title,
+        snippet=snippet,
+        status=status,
+        workspace=row["cwd"] or "",
+        updated_at=to_iso_utc(last_act or row["started_at"]),
+        unread=unread,
+        starred=bool(row["pinned"]),
+        archived=bool(row["archived"]),
+        labels=[],
+        message_count=msg_count,
+    )
+
+
 class HermesAdapter:
     @staticmethod
     def get_threads() -> List[ThreadSummary]:
@@ -111,16 +160,8 @@ class HermesAdapter:
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
-                """
-                SELECT
-                    s.id, s.display_name, s.title, s.cwd,
-                    s.last_activity_at, s.started_at, s.last_read_at,
-                    s.message_count, s.ended_at, s.archived, s.pinned,
-                    s.last_activity_description,
-                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND TRIM(COALESCE(m.content, '')) <> '') AS visible_message_count,
-                    (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS first_user_msg,
-                    (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role IN ('assistant', 'user') ORDER BY m.id DESC LIMIT 1) AS last_msg
-                FROM sessions s
+                _HERMES_THREAD_SELECT
+                + """
                 WHERE COALESCE(s.hidden, 0) = 0
                 ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
                 """
@@ -128,43 +169,34 @@ class HermesAdapter:
         finally:
             conn.close()
 
-        threads: List[ThreadSummary] = []
         now = time.time()
-        for row in rows:
-            sid = str(row["id"])
-            title = (
-                row["display_name"]
-                or row["title"]
-                or _clean_line(row["first_user_msg"] or "", 60)
-                or f"Hermes {sid[:12]}"
-            )
-            snippet = _clean_line(row["last_activity_description"] or row["last_msg"] or "", 120)
-            last_act = row["last_activity_at"]
-            status = (
-                "running"
-                if (row["ended_at"] is None and last_act and (now - float(last_act)) < 120)
-                else "idle"
-            )
-            msg_count = int(row["visible_message_count"] or 0)
-            unread = (row["last_read_at"] is None) and (msg_count > 0)
-            threads.append(
-                ThreadSummary(
-                    id=f"hermes:{sid}",
-                    agent="hermes",
-                    external_id=sid,
-                    title=title,
-                    snippet=snippet,
-                    status=status,
-                    workspace=row["cwd"] or "",
-                    updated_at=to_iso_utc(last_act or row["started_at"]),
-                    unread=unread,
-                    starred=bool(row["pinned"]),
-                    archived=bool(row["archived"]),
-                    labels=[],
-                    message_count=msg_count,
-                )
-            )
-        return threads
+        return [_hermes_thread_from_row(row, now) for row in rows]
+
+    @staticmethod
+    def get_thread(session_id: str) -> Optional[ThreadSummary]:
+        """1スレッドだけを主キー検索で返す（_find_thread の高速経路）。
+
+        一覧用の SELECT は全セッションに対して相関サブクエリ3本を回すため、
+        `GET /threads/{id}` や `/messages` のような単票取得でも一覧相当のコスト
+        （実DB 1310セッションで実測 SQL 64ms・モデル構築込み約95ms）を払っていた。
+        WHERE を主キーに絞れば INDEX 1本で終わる（実測 0.1ms 未満）。
+        返す内容は get_threads() の該当行と一致させる（同じ SELECT と変換関数）。
+        """
+        db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
+        if not os.path.exists(db_path):
+            return None
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                _HERMES_THREAD_SELECT + " WHERE s.id = ? AND COALESCE(s.hidden, 0) = 0",
+                (session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        return _hermes_thread_from_row(row, time.time())
 
     @staticmethod
     def get_messages(session_id: str) -> List[ThreadMessage]:
@@ -1795,6 +1827,16 @@ class ReplyDispatcher:
         except Exception:
             pass
         cls._forget_created_run(rec)
+
+    @classmethod
+    def has_unbound_created_runs(cls) -> bool:
+        """スレッドIDが未確定の作成 run が残っているか（単票取得の高速経路の判定用）。
+
+        未対応付けの run がある時は、一覧を列挙しないと対応付け（B90）が進まない。
+        呼び出し側は True の時だけ従来の全列挙経路へ落とす。
+        """
+        with cls._lock:
+            return any(r.get("thread_id") is None for r in cls._created_runs.values())
 
     @classmethod
     def bind_created_runs(cls, threads: List[ThreadSummary]) -> None:

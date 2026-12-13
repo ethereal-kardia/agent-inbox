@@ -222,6 +222,30 @@ flowchart TB
 - 制約: スレッドIDはCLIが作るため、対応付けは「新規IDの1:1一致」というヒューリスティック。
   作成と同時に無関係な新規セッションが現れた場合は対応付けを見送る（誤った完了通知より未追跡を選ぶ）。
 
+## 単票取得の高速経路（B91）
+
+`_find_thread()` は詳細・`/messages`・`/queue`・`/context`・`PATCH /state`・`/reply`・
+`/cancel`・`/rewind` のすべてが通る。以前はここで毎回 `HermesAdapter.get_threads()`
+（全セッションに相関サブクエリ3本＋全件の `ThreadSummary` 構築）を回していたため、
+**1スレッドを取るだけのリクエストが一覧取得と同じコスト**だった。
+実DBコピー（1310セッション / 66,295メッセージ）の隔離 bridge(:8766) 実測:
+
+| エンドポイント | 修正前 p50 | 修正後 p50 |
+|---|---|---|
+| `GET /threads/{id}` | 99.7ms | 5.9ms |
+| `GET /threads/{id}/messages` | 97.7ms | 5.4ms |
+| `GET /threads/{id}/queue` | 95.1ms | 4.2ms |
+| `GET /threads/{id}/context` | 101.8ms | 8.7ms |
+
+- `HermesAdapter.get_thread(session_id)` を追加。一覧と同じ SELECT（`_HERMES_THREAD_SELECT`）と
+  同じ変換関数（`_hermes_thread_from_row`）を使い、WHERE を主キー＋`hidden=0` に絞るだけ。
+  行が返る内容は一覧経路と完全一致（テストで固定）。
+- `_find_thread` は単票検索を先に試し、**未解決の紐付けが残っている間だけ**従来の全列挙へ落とす
+  （`_pending_bindings_exist()`: pending exec_policy（B83）または未対応付けの作成 run（B90））。
+  高速経路は一覧を列挙しないので、紐付けの副作用も従来どおり全列挙経路でだけ起きる。
+- hidden なセッション・存在しないIDは従来どおり 404（単票の WHERE に `COALESCE(hidden,0)=0`）。
+- `GET /threads` / `/stats` / `/labels` は全件集計が本質なので対象外（従来どおり約100ms）。
+
 ## 完了通知（Android）
 
 - 権限: `POST_NOTIFICATIONS`（Android 13+）。チャンネルは「Agent runs」。

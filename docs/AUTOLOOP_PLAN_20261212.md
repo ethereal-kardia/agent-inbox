@@ -236,6 +236,16 @@
   dispatch と同じ run 構造に載せる。pytest 6件（可視化＋通知 / 409＋キュー順次 / cancel /
   一覧前終了の通知 / 古い無関係スレッドへ誤対応しない / 2件の同時作成が各自に付く）＋隔離 :8766 E2E。
 
+- [x] **B91 (bridge) 単票取得が一覧相当のコストを払う（継続モードで発見・性能）**:
+  `_find_thread()` が毎回 `HermesAdapter.get_threads()`（全セッションに相関サブクエリ3本＋全件の
+  `ThreadSummary` 構築）を回していたため、詳細/`/messages`/`/queue`/`/context`/`PATCH /state`/
+  `/reply`/`/cancel`/`/rewind` が1件取得でも約95ms かかっていた（実DBコピー1310セッション・
+  隔離 :8766 実測: detail 99.7ms / messages 97.7ms / queue 95.1ms / context 101.8ms）。
+  `HermesAdapter.get_thread(session_id)`（同じ SELECT・同じ変換、WHERE を主キー＋`hidden=0`）を
+  追加し、単票検索を先に試す。未解決の紐付け（pending exec_policy / 作成 run B90）が残っている間は
+  従来どおり全列挙へフォールバックして B83/B90 の契約を保つ。pytest 7件＋隔離 :8766 実測
+  （detail 5.9ms / messages 5.4ms / queue 4.2ms / context 8.7ms）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

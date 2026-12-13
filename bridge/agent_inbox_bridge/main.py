@@ -381,8 +381,34 @@ def _remember_default_agent(agent: str) -> None:
         pass
 
 
+def _pending_bindings_exist() -> bool:
+    """未解決の作成時 exec_policy / 作成 run があるか。
+
+    これらは「一覧を列挙して初めて新規スレッドに紐付く」経路（B83/B90）なので、
+    残っている間は単票の高速経路を使わず従来どおり全列挙する。
+    判定できない時は True（安全側＝従来動作）を返す。
+    """
+    try:
+        if get_state_store().list_pending_exec_policies():
+            return True
+    except Exception:
+        return True
+    try:
+        return ReplyDispatcher.has_unbound_created_runs()
+    except Exception:
+        return True
+
+
 def _find_thread(thread_id: str) -> Optional[ThreadSummary]:
     if thread_id.startswith("hermes:"):
+        session_id = thread_id.split(":", 1)[1]
+        # 単票は主キー検索で済ませる（全列挙は相関サブクエリ3本×全セッションで
+        # 実DB 1310セッション時 約95ms。詳細/メッセージ/キュー/コンテキスト/
+        # state PATCH/reply/cancel がすべてここを通っていた）。
+        # 未解決の紐付けが残っている間だけ従来の全列挙へ落とす（B83/B90 の契約を保つ）。
+        fast = HermesAdapter.get_thread(session_id)
+        if fast is not None and not _pending_bindings_exist():
+            return fast
         threads = HermesAdapter.get_threads()
     elif thread_id.startswith("agy:"):
         threads = AgyAdapter.get_threads()
