@@ -1207,6 +1207,20 @@ def rewind_thread(
             status_code=400,
             detail="Rewind is currently supported for Hermes sessions only",
         )
+    # B84: キューに項目が残っている間の rewind は fail-closed で拒否する。
+    # 実行中 run の終了後に reaper が次のキュー項目を自動 dispatch するため、
+    # wait_until_stopped() が待つ相手が「いま cancel した run」ではなく
+    # 「積まれていた次の指示」にすり替わる。実測（修正前）: キュー1件で rewind が
+    # 200 を 2.11 秒後に返し、走ったキュー項目のターンごと削除された（長い run なら
+    # 8秒待たされた末に "still running" という誤った理由の 409）。キューは触らない。
+    if RunQueue.count(thread_id) > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Cannot rewind while queued instructions are pending; "
+                "cancel the queued items first"
+            ),
+        )
     ReplyDispatcher.cancel(summary)
     # B79: cancel は「シグナルを送るだけ」なので（B71）、直後にセッションDBを切り詰めると
     # まだ生きている CLI がターン末尾のメッセージを書き戻す（実測: 200 removed_count=1 の

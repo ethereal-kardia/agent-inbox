@@ -210,6 +210,14 @@
   `/reply` の偽 hermes argv に `--yolo`。一覧を1回叩いた後の返信は `-t ...` で readonly）。
   `_find_thread`（詳細・返信・state PATCH・queue 等すべてが通る）でも紐付けを解決する。pytest 5件。
 
+- [x] **B84 (bridge) キューに項目が残っているスレッドの rewind を拒否（継続モードで発見）**:
+  B79 の rewind は `is_running` が false になるまで待つが、実行中キュー(N2)に項目があると
+  reaper が run 終了直後に次を自動 dispatch するため、待つ相手が「cancel した run」ではなく
+  「積まれていた次の指示」にすり替わる（実測: キュー1件で rewind が 200 を 2.11 秒後に返し、
+  走ったキュー項目のターンごと削除。idle でもキュー行が残っていれば 200 で切り詰められた）。
+  cancel の前に `RunQueue.count(thread_id) > 0` を確認して 409（run もキューも触らない）。
+  pytest 3件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

@@ -185,8 +185,14 @@ flowchart TB
   `AGENT_INBOX_REWIND_WAIT_SEC` で短縮可）で待つ。猶予内に止まらなければ DB を触らず **409**。
   従来はシグナル直後に切り詰めており、shutdown 中の CLI がターン末尾の assistant メッセージを
   書き戻して「rewind したのに返信が復活」していた（実測: 200 `removed_count=1` の直後、
-  `running=true`、切り詰め対象メッセージが active に戻る）。キューに項目が残っているスレッドでは
-  終了後に次の run が自動で走るため、その間の rewind は 409 になる（queue は触らない）。
+  `running=true`、切り詰め対象メッセージが active に戻る）。
+- キューに項目が残っているスレッドの rewind は **409 で即拒否する**（B84・fail-closed）。
+  実行中 run が終わると reaper が次のキュー項目を自動 dispatch するため、`wait_until_stopped()`
+  が待つ相手が「cancel した run」ではなく「積まれていた次の指示」にすり替わる。実測（修正前）:
+  キュー1件で rewind が 200 を 2.11 秒後に返し、走ったキュー項目のターンごと削除された
+  （idle でもキュー行が残っていれば 200 で切り詰められた）。修正後は cancel の前に
+  `RunQueue.count(thread_id) > 0` を確認し、409 `Cannot rewind while queued instructions are
+  pending; cancel the queued items first` を返す（run もキューも触らない）。
 
 ## 完了通知（Android）
 
