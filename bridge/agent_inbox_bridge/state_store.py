@@ -122,6 +122,26 @@ class StateStore:
                     cwd TEXT
                 )
             ''')
+            # B70: 終了 run の履歴（同一スレッドで複数）。finished_runs は
+            # スレッドごと1行（最新のみ）なので、キューで同じスレッドを連続実行すると
+            # 中間の完了が通知対象から落ちていた。履歴は通知の差分取得専用。
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS finished_run_history (
+                    thread_id TEXT NOT NULL,
+                    finished_at REAL NOT NULL,
+                    agent TEXT,
+                    pid INTEGER,
+                    started_at REAL,
+                    exit_code INTEGER,
+                    log_path TEXT,
+                    cwd TEXT,
+                    PRIMARY KEY (thread_id, finished_at)
+                )
+            ''')
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_finished_history_time "
+                "ON finished_run_history (finished_at)"
+            )
             # Ensure jwt_secret exists
             cursor = conn.execute("SELECT value FROM config WHERE key = 'jwt_secret'")
             if not cursor.fetchone():
@@ -450,6 +470,92 @@ class StateStore:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute("DELETE FROM finished_runs WHERE thread_id = ?", (thread_id,))
             return cursor.rowcount == 1
+
+    # B70: 終了 run の履歴（通知の差分取得用）。スレッドごとに直近 N 件だけ残す。
+
+    FINISHED_HISTORY_PER_THREAD = 20
+    FINISHED_HISTORY_MAX_ROWS = 500
+
+    def set_finished_run_history(
+        self,
+        thread_id: str,
+        agent: str | None,
+        pid: int | None,
+        started_at: float | None,
+        finished_at: float,
+        exit_code: int | None,
+        log_path: str | None,
+        cwd: str | None,
+    ) -> None:
+        """終了 run を履歴に1行積む（同一 thread_id+finished_at は置換＝冪等）。
+
+        スレッドごとに直近 `FINISHED_HISTORY_PER_THREAD` 件、全体で
+        `FINISHED_HISTORY_MAX_ROWS` 件を超えた古い行は捨てる（増え続けない）。
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO finished_run_history "
+                "(thread_id, finished_at, agent, pid, started_at, exit_code, log_path, cwd) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    thread_id,
+                    float(finished_at),
+                    agent,
+                    int(pid) if pid is not None else None,
+                    float(started_at) if started_at is not None else None,
+                    int(exit_code) if exit_code is not None else None,
+                    log_path,
+                    cwd,
+                ),
+            )
+            conn.execute(
+                "DELETE FROM finished_run_history WHERE thread_id = ? AND rowid NOT IN ("
+                "  SELECT rowid FROM finished_run_history WHERE thread_id = ? "
+                "  ORDER BY finished_at DESC LIMIT ?)",
+                (thread_id, thread_id, int(self.FINISHED_HISTORY_PER_THREAD)),
+            )
+            conn.execute(
+                "DELETE FROM finished_run_history WHERE rowid NOT IN ("
+                "  SELECT rowid FROM finished_run_history ORDER BY finished_at DESC LIMIT ?)",
+                (int(self.FINISHED_HISTORY_MAX_ROWS),),
+            )
+
+    def list_finished_run_history(self, limit: int = 500, thread_id: str | None = None) -> list[dict]:
+        query = (
+            "SELECT thread_id, agent, pid, started_at, finished_at, exit_code, log_path, cwd "
+            "FROM finished_run_history"
+        )
+        params: list = []
+        if thread_id is not None:
+            query += " WHERE thread_id = ?"
+            params.append(thread_id)
+        query += " ORDER BY finished_at DESC LIMIT ?"
+        params.append(int(limit))
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [
+            {
+                "thread_id": tid,
+                "agent": agent,
+                "pid": int(pid) if pid is not None else None,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "exit_code": int(exit_code) if exit_code is not None else None,
+                "log_path": log_path,
+                "cwd": cwd,
+            }
+            for tid, agent, pid, started_at, finished_at, exit_code, log_path, cwd in rows
+        ]
+
+    def delete_finished_run_history(self, thread_id: str | None = None) -> int:
+        with sqlite3.connect(self.db_path) as conn:
+            if thread_id is None:
+                cursor = conn.execute("DELETE FROM finished_run_history")
+            else:
+                cursor = conn.execute(
+                    "DELETE FROM finished_run_history WHERE thread_id = ?", (thread_id,)
+                )
+            return cursor.rowcount
 
     def list_pending_exec_policies(self) -> list[dict]:
         """作成時に指定されたが、まだスレッドIDに紐付いていないポリシー。"""

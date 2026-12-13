@@ -124,6 +124,12 @@
   ThreadSummary スナップショットで dispatch していたため、積んだ後に `readonly` へ変更しても古い `yolo` の argv で走った
   （run 終了後の自動 dispatch・再起動復元も同じ）。`RunQueue._current_thread()` で dispatch 直前に `thread_states` を読み直す。
   偽バイナリの実 argv で固定（`test_queue_policy_refresh.py` 3件）。
+- [x] **B70 (bridge) 完了通知の履歴化（継続モードで発見）**: 終了 run はスレッドごと1行（`finished_runs`）しか
+  残しておらず、キューで同一スレッドを連続実行すると中間の完了が通知対象から落ちていた
+  （実測: 3本実行して `GET /runs?finished_only=true&since=t0` が total=1）。`finished_run_history`
+  （同じスレッドで複数・スレッド20件/全体500件に pruning）を追加し、`finished_runs()` が
+  `_last_runs` と履歴をマージして返す。`/threads/{id}/run` は従来どおり最新1件。
+  pytest 追加（3本全件/再起動復帰/中間の差分/履歴 pruning・冪等）。
 
 ## 禁止事項（昨日の反省）
 

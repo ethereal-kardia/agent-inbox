@@ -738,6 +738,8 @@ class ReplyDispatcher:
     _policy_info: Dict[str, dict] = {}
     # B55: 再起動前から生きている run の pid（thread_id -> pid）
     _adopted: Dict[str, int] = {}
+    # B70: 通知差分取得で返す終了 run 履歴の上限（DB 側はさらに pruning する）
+    FINISHED_HISTORY_LIMIT = 500
     _store = None
 
     @classmethod
@@ -837,13 +839,45 @@ class ReplyDispatcher:
     def finished_runs(cls, since: Optional[float] = None, tail_lines: int = 1) -> List[dict]:
         """直近終了した run を新しい順で返す（通知の差分取得用）。
 
-        既存の `_last_runs`（スレッドごとの直近終了 run）を読むだけで、DBやログは増やさない。
+        B70: 通知対象は「スレッドごとの最新1件（メモリ `_last_runs`）」だけでは足りない。
+        キューで同じスレッドを連続実行すると中間の完了が通知から落ちるため、
+        終了 run の履歴（sqlite `finished_run_history`）も合わせて返す。
+        `_last_runs` は `/threads/{id}/run` の「最新状態」用としてそのまま残す。
         since (epoch 秒) を渡すと finished_at > since のものだけに絞る。
         """
         with cls._lock:
-            records = list(cls._last_runs.values())
+            memory = list(cls._last_runs.values())
+        picked: List[RunRecord] = []
+        seen = set()
+        for record in memory:
+            if record.finished_at is None:
+                continue
+            key = (record.thread_id, round(record.finished_at, 6))
+            seen.add(key)
+            picked.append(record)
+
+        store = cls._store
+        if store is not None:
+            try:
+                rows = store.list_finished_run_history(limit=cls.FINISHED_HISTORY_LIMIT)
+            except Exception:
+                # 旧スキーマ等で履歴が読めなくても、メモリ分だけで応答する
+                rows = []
+            for row in rows:
+                try:
+                    key = (row["thread_id"], round(float(row["finished_at"]), 6))
+                except Exception:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    picked.append(RunRecord.restore(row))
+                except Exception:
+                    continue
+
         picked = [
-            r for r in records
+            r for r in picked
             if r.finished_at is not None and (since is None or r.finished_at > since)
         ]
         picked.sort(key=lambda r: r.finished_at or 0.0, reverse=True)
@@ -1091,6 +1125,17 @@ class ReplyDispatcher:
                 if record is not None and record.proc is proc and cls._store is not None:
                     try:
                         cls._store.set_finished_run(
+                            thread_id=record.thread_id,
+                            agent=record.agent,
+                            pid=record.pid,
+                            started_at=record.started_at,
+                            finished_at=record.finished_at,
+                            exit_code=record.exit_code,
+                            log_path=record.log_path,
+                            cwd=record.cwd,
+                        )
+                        # B70: 通知の差分取得用に履歴（同一スレッドで複数）も残す
+                        cls._store.set_finished_run_history(
                             thread_id=record.thread_id,
                             agent=record.agent,
                             pid=record.pid,

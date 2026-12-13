@@ -143,11 +143,15 @@ flowchart TB
 
 - 権限: `POST_NOTIFICATIONS`（Android 13+）。チャンネルは「Agent runs」。
 - 取得API: `GET /api/v1/runs?finished_only=true&since=<epoch秒>&tail=1`。
-  bridge 側は `finished_runs` テーブル（スレッドごとの直近終了 run 1行）と、それを起動時に読み戻した
-  メモリ上の `_last_runs` を `finished_at > since` で絞る。`finished_only=false`（既定）は実行中 run の一覧。
+  bridge 側は `finished_run_history`（同じスレッドで複数。スレッドごと直近20件/全体500件に pruning）と
+  メモリ上の `_last_runs`（スレッドごと最新1件）を合わせ、重複を `thread_id+finished_at` で除いたうえで
+  `finished_at > since` で絞る。`finished_only=false`（既定）は実行中 run の一覧。
+  履歴は通知の差分取得専用で、`GET /threads/{id}/run` は従来どおり最新1件（`_last_runs`）を返す。
   B68: 以前はメモリのみで bridge 再起動で根拠が消えていたため、reaper が終了時に
-  `state_store.set_finished_run()` で永続化し、`ReplyDispatcher.attach_store()` が起動時に復元する
-  （再起動前の完了も次回ポーリングで通知される）。スレッドごとに1行なので増え続けない。
+  `state_store.set_finished_run()` / `set_finished_run_history()` で永続化し、
+  `ReplyDispatcher.attach_store()` が起動時に復元する（再起動前の完了も次回ポーリングで通知される）。
+  B70: スレッドごと1行だけだったため、キューで同一スレッドを連続実行すると中間の完了が
+  通知対象から落ちていた（実測: 3本実行で `finished_only` が total=1）。履歴化して3件返るようにした。
 - ポーリング: 待機時は WorkManager の定期ワーカー15分間隔。実行中 run を観測している間だけ
   120秒後に単発ワーカーを積む（`ExistingWorkPolicy.REPLACE` で1本に集約、`Mutex` で直列化）。
 - 重複抑止: `thread_id + finished_at(ms)` を一意キーにし、watermark でも二重通知を防ぐ。

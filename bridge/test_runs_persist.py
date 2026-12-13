@@ -107,7 +107,7 @@ def test_finished_runs_survive_restart(client, tmp_path, monkeypatch):
 
     # bridge 再起動の再現: メモリ状態を捨て、同じ DB から attach し直す
     _clear_memory()
-    assert ReplyDispatcher.finished_runs() == []
+    # B70: 履歴は DB が正なので、メモリを捨てても finished_runs() は DB から3件返せる
     ReplyDispatcher.attach_store(_store())
     ReplyDispatcher.attach_store(_store())
     ReplyDispatcher.adopt_persisted_runs(_store())
