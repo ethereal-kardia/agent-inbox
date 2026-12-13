@@ -155,6 +155,11 @@ flowchart TB
   終了を観測してから外す。これにより cancel 直後の `/reply` は 409、キュー先頭の pump は待機になり、
   shutdown 中の CLI と同じセッションに2本目が重ならない。SIGTERM を無視する CLI は
   `CANCEL_KILL_GRACE`（既定5秒。2回目の cancel は即時）で SIGKILL するのでスレッドが詰まらない。
+- in-memory に proc が無い時の最後の手段は `pgrep -f <external_id>` だが、これは外部ID文字列を
+  cmdline に含むだけの無関係なシェル（検証スクリプト・`opencode session delete <id>` 等）も拾う。
+  B75 以降は `/proc/<pid>/cmdline` を読み、argv のどれかの basename が agent バイナリ名
+  （`hermes` / `hermes-inbox-shim` / `agy` / `opencode`、`*_BIN` の basename も可）であることを
+  要求する。判定できないプロセスは殺さず `[cancel] skip pid …` をログに残す（誤殺より取りこぼしを選ぶ）。
 
 ## 完了通知（Android）
 
@@ -223,6 +228,7 @@ flowchart TB
 | 再起動後にキューが残っている | ログの `[run_queue]` | 仕様どおり。`recover_stale()` が先頭を再 dispatch する。意図しない項目は `DELETE .../queue/{item_id}` |
 | 通知が来ない | 設定のON/OFF、OSの通知権限、画面オン | 画面オフ＋アプリ背景で15分待つ。bridge再起動前の終了・再起動を跨いで生き続けた run（adopted）の終了も B68/B74 以降は通知対象 |
 | 状態DBを壊した | — | サービス停止後、事前に backup API で取ったコピーを戻す。実DBを直接編集しない |
+| cancel したのに他のシェルが死ぬ | bridge ログの `[cancel] skip pid` | B75 以降は agent バイナリらしい argv を持つプロセスだけを止める。`skip` 行は「ID 文字列を含むだけの無関係プロセス」なので正常 |
 
 バックアップ: python3 の sqlite backup API を使う（稼働中でも安全。`sqlite3` CLI はこのホストに未導入）:
 

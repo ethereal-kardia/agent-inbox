@@ -151,6 +151,13 @@
   `record_adopted_exit()` が終了 run として記録（exit_code は取れないので null）。`active_runs` に
   agent/log_path/cwd を追加（自動マイグレーション）。pytest 5件＋以前のスキーマテスト更新。
 
+- [x] **B75 (bridge) cancel の pgrep フォールバックが無関係なプロセスを殺す（継続モードで発見・恒久対策）**: in-memory の proc を
+  止められない時の `pgrep -f <external_id>` が、ID 文字列を cmdline に含むだけの検証用シェルや
+  `opencode session delete <id>` まで SIGTERM していた（2026-12-12 に実作業シェルが死亡、スキルに「未着手」と記録）。
+  `/proc/<pid>/cmdline` を読み、argv のどれかの basename が agent バイナリ名（`hermes` / `hermes-inbox-shim` /
+  `agy` / `opencode`、`*_BIN` の basename も可）であることを要求。判定不能は殺さず `[cancel] skip pid` を残す。
+  偽バイナリ＋無関係プロセスの実プロセスで固定（`test_cancel_agent_scope.py` 5件）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

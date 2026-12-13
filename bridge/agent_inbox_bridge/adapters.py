@@ -1121,6 +1121,16 @@ class ReplyDispatcher:
                         pid = int(line)
                         if pid == my_pid:
                             continue
+                        # B75: pgrep -f は「cmdline にセッションIDを含むだけ」の無関係な
+                        # プロセス（検証用シェル・`opencode session delete <id>` 等）も拾い、
+                        # 2026-12-12 に実作業シェルを殺した。agent バイナリらしい argv を
+                        # 持つプロセスだけを対象にする（取りこぼしより誤殺を避ける）。
+                        if not cls._looks_like_agent_process(pid, thread.agent, thread.external_id):
+                            print(
+                                f"[cancel] skip pid {pid}: cmdline is not a {thread.agent} process",
+                                flush=True,
+                            )
+                            continue
                         try:
                             os.kill(pid, signal.SIGTERM)
                             cancelled = True
@@ -1135,6 +1145,51 @@ class ReplyDispatcher:
             except Exception:
                 pass
         return cancelled
+
+    @classmethod
+    def _agent_binary_names(cls, agent: str) -> set:
+        """cancel の pgrep フォールバックで「その agent のプロセス」と見なす basename。"""
+        names = {agent}
+        env_key = {
+            "hermes": "HERMES_BIN",
+            "agy": "AGY_BIN",
+            "opencode": "OPENCODE_BIN",
+        }.get(agent)
+        if env_key:
+            override = (os.environ.get(env_key) or "").strip()
+            if override:
+                names.add(os.path.basename(override))
+        return {n for n in names if n}
+
+    @classmethod
+    def _looks_like_agent_process(cls, pid: int, agent: str, external_id: str) -> bool:
+        """pid の cmdline が「external_id を持つ agent の実行」に見えるか判定する。
+
+        B75: `pgrep -f <external_id>` は ID 文字列を含むだけの無関係なプロセスも返す。
+        argv のどれかの basename が agent バイナリ名（`hermes` / `hermes-inbox-shim` /
+        `agy` / `opencode` 等）であることを要求し、取りこぼしより誤殺を避ける。
+        判定できない（/proc が読めない）場合は False（殺さない）。
+        """
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read()
+        except Exception:
+            return False
+        args = [a.decode("utf-8", "replace") for a in raw.split(b"\x00") if a]
+        if not args or external_id not in " ".join(args):
+            return False
+        names = cls._agent_binary_names(agent)
+        for arg in args:
+            base = os.path.basename(arg.strip())
+            if not base:
+                continue
+            if base in names:
+                return True
+            # hermes.sh / hermes-inbox-shim / agy.js のような派生名も許容する
+            for name in names:
+                if base.startswith(name + "-") or base.startswith(name + ".") or base.startswith(name + "_"):
+                    return True
+        return False
 
     @classmethod
     def _resolve_bin(cls, env_key: str, default_name: str, fallback_path: str) -> Optional[str]:
