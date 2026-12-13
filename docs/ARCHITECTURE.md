@@ -217,6 +217,14 @@ flowchart TB
   遅れて渡されても `_adopted_on_exit` 経由で呼ばれる（B72 のキュー継続と共存）。
   Doze 中は定期ワーカーがメンテナンスウィンドウまで遅延する（watermark 差分なので取りこぼしはしない）。
   ポーリング間隔より短い run も差分APIで次回観測時に拾える（B57 実測は `docs/B57_NOTIFICATIONS_20261212.md`）。
+- B82: bridge が落ちている間に run が終わった場合（`active_runs` の pid が死亡）も、
+  起動時の復元で「終了 run」として記録する（`finished_at` は観測時刻、`exit_code` は `null`）。
+  以前は行を消すだけで、完了通知の根拠がどこにも残らず永久に落ちていた。
+  同時に、`active_runs.start_ticks`（`/proc/<pid>/stat` の starttime）を dispatch 時に残し、
+  起動時の adopt で **pid + 起動時刻** を照合する（pid 再利用対策・B80 と同クラス）。
+  不一致なら adopt せず「停止中に終わった run」として記録して行を捨てるので、
+  無関係プロセスを実行中と誤表示せず（`/reply` 409 で詰まらない）、その終了時に偽の完了通知も出さない。
+  `start_ticks` が `NULL` の古い行（B82 以前）は従来どおり adopt し、起動時刻を補完して次回から検証する。
 
 ## 実行中 run の見え方（adopted も含む）（B78）
 

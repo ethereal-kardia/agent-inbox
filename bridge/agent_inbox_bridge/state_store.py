@@ -107,7 +107,8 @@ class StateStore:
                     started_at REAL NOT NULL,
                     agent TEXT,
                     log_path TEXT,
-                    cwd TEXT
+                    cwd TEXT,
+                    start_ticks INTEGER
                 )
             ''')
             # B74: 再起動を跨いだ(adopted) run の終了を通知として残すため、
@@ -116,6 +117,10 @@ class StateStore:
             for col in ("agent", "log_path", "cwd"):
                 if col not in ar_cols:
                     conn.execute(f"ALTER TABLE active_runs ADD COLUMN {col} TEXT")
+            # B82: pid 再利用を検出するためのプロセス起動時刻（/proc/<pid>/stat の starttime）。
+            # pid だけでは「再起動前の run」と「その pid を再利用した別プロセス」を区別できない。
+            if "start_ticks" not in ar_cols:
+                conn.execute("ALTER TABLE active_runs ADD COLUMN start_ticks INTEGER")
             # B68: 直近終了した run（スレッドごとに1行）。
             # メモリ上の _last_runs だけだと bridge 再起動で完了通知の根拠が消え、
             # 再起動前に終わった run が永久に通知されないため sqlite に残す。
@@ -402,18 +407,36 @@ class StateStore:
         agent: str | None = None,
         log_path: str | None = None,
         cwd: str | None = None,
+        start_ticks: int | None = None,
     ) -> None:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO active_runs "
-                "(thread_id, pid, started_at, agent, log_path, cwd) VALUES (?, ?, ?, ?, ?, ?)",
-                (thread_id, int(pid), float(started_at), agent, log_path, cwd),
+                "(thread_id, pid, started_at, agent, log_path, cwd, start_ticks) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    thread_id,
+                    int(pid),
+                    float(started_at),
+                    agent,
+                    log_path,
+                    cwd,
+                    int(start_ticks) if start_ticks is not None else None,
+                ),
+            )
+
+    def set_active_run_start_ticks(self, thread_id: str, pid: int, start_ticks: int) -> None:
+        """既存行（B82 以前に書かれた start_ticks=NULL の行）へ起動時刻を補完する。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE active_runs SET start_ticks = ? WHERE thread_id = ? AND pid = ? AND start_ticks IS NULL",
+                (int(start_ticks), thread_id, int(pid)),
             )
 
     def list_active_runs(self) -> list[dict]:
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(
-                "SELECT thread_id, pid, started_at, agent, log_path, cwd FROM active_runs"
+                "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks FROM active_runs"
             ).fetchall()
         return [
             {
@@ -423,8 +446,9 @@ class StateStore:
                 "agent": agent,
                 "log_path": log_path,
                 "cwd": cwd,
+                "start_ticks": start_ticks,
             }
-            for tid, pid, started_at, agent, log_path, cwd in rows
+            for tid, pid, started_at, agent, log_path, cwd, start_ticks in rows
         ]
 
     def get_active_run(self, thread_id: str, pid: int | None = None) -> dict | None:
@@ -433,13 +457,13 @@ class StateStore:
             conn.row_factory = sqlite3.Row
             if pid is None:
                 row = conn.execute(
-                    "SELECT thread_id, pid, started_at, agent, log_path, cwd "
+                    "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks "
                     "FROM active_runs WHERE thread_id = ?",
                     (thread_id,),
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT thread_id, pid, started_at, agent, log_path, cwd "
+                    "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks "
                     "FROM active_runs WHERE thread_id = ? AND pid = ?",
                     (thread_id, int(pid)),
                 ).fetchone()

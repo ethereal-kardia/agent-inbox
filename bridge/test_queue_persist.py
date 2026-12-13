@@ -196,7 +196,10 @@ def test_real_db_table_created(tmp_path):
         active_cols = [row[1] for row in conn.execute("PRAGMA table_info(active_runs)")]
     assert cols[:4] == ["id", "thread_id", "message", "created_at"]
     # B74: 実行中 run のメタデータ列（adopted run の終了を通知として残すため）
-    assert active_cols == ["thread_id", "pid", "started_at", "agent", "log_path", "cwd"]
+    # B82: start_ticks は pid 再利用の検出用（pid + 起動時刻で run を同一視する）
+    assert active_cols == [
+        "thread_id", "pid", "started_at", "agent", "log_path", "cwd", "start_ticks"
+    ]
     assert store.count_run_queue_items() == 0
 
 

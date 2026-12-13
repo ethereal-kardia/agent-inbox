@@ -195,6 +195,15 @@
   隔離 :8766 E2E では 1532ms）。リクエストに現れる接頭辞のエージェントだけを1回ずつ列挙し、存在判定を集合で行う
   （n=20 → 76ms / E2E 207ms）。pytest 5件（列挙回数が件数に依存しないことを固定）。
 
+- [x] **B82 (bridge) 起動時の run 復元が pid の生存だけで同一視する（継続モードで発見）**: bridge 停止中に run が
+  終わっても `active_runs` 行を消すだけで終了記録が無く、`/runs?finished_only=true&since=` が 0 件 →
+  完了通知(N1)が永久に落ちる（実測: dead pid 行 → finished_total=0）。加えて pid が再利用されていると
+  そのまま adopt して running=true の幻の run になり、無関係プロセスの終了時に偽の完了通知が出る
+  （実測: phantom_running=True / bystander alive）。`active_runs.start_ticks`（`/proc/<pid>/stat` の
+  starttime）を dispatch 時に永続化し、起動時の adopt で pid + 起動時刻を照合。死亡/不一致は
+  「停止中に終わった run」として `exit_code=null` で記録してから行を捨てる（`start_ticks=NULL` の
+  旧行は従来どおり adopt し起動時刻を補完）。pytest 6件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

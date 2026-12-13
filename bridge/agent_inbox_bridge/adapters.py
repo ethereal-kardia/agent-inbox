@@ -59,6 +59,26 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _proc_start_ticks(pid: int) -> Optional[int]:
+    """プロセス起動時刻（`/proc/<pid>/stat` の field 22 starttime、clock tick 単位）。読めなければ None。
+
+    B82: pid は再利用されるので、pid の一致だけでは「再起動前の run」と「その pid を
+    引き継いだ無関係なプロセス」を区別できない。pid + starttime はプロセスの一意な識別子
+    （同じ pid を再利用した新プロセスは必ず starttime が異なる）。
+    """
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as f:
+            raw = f.read().decode("utf-8", "replace")
+    except Exception:
+        return None
+    # comm (field 2) は ')' を含み得るので、最後の ')' より後ろ（field 3 以降）だけを分割する
+    tail = raw.rsplit(")", 1)[-1].split()
+    try:
+        return int(tail[19])  # field 3 が tail[0] なので field 22 は index 19
+    except (IndexError, ValueError):
+        return None
+
+
 def parse_epoch(val: Optional[str]) -> float:
     if not val:
         return 0.0
@@ -792,18 +812,53 @@ class ReplyDispatcher:
     def adopt_persisted_runs(cls, store) -> List[dict]:
         """再起動前に dispatch された run を引き継ぐ。
 
-        pid が生きていれば _adopted に登録して二重 dispatch を防ぎ、
-        死んでいれば行を掃除する（＝消えた run は stale 扱い）。
+        pid が生きていれば _adopted に登録して二重 dispatch を防ぎ、死んでいれば
+        行を掃除する（＝消えた run は stale 扱い）。
+
+        B82: 「死んでいた」run は黙って行を消すだけだと、完了通知(N1)の根拠がどこにも
+        残らず永久に落ちる（実測: dead pid 行 → `/runs?finished_only=true&since=0` が 0 件）。
+        終了時刻は観測時刻でしかないので exit_code=None のまま「終了 run」として記録する。
+        さらに pid が再利用されている場合（starttime 不一致）も同じ扱いにする。
+        そのまま adopt すると running=true の幻の run になり、無関係プロセスの終了時に
+        偽の完了通知が出る（B80 と同じ pid 再利用クラスの不具合）。
         """
         adopted: List[dict] = []
         for row in store.list_active_runs():
-            if _pid_alive(row["pid"]):
-                with cls._lock:
-                    cls._adopted[row["thread_id"]] = row["pid"]
-                adopted.append(row)
-            else:
-                store.delete_active_run(row["thread_id"])
+            thread_id = row["thread_id"]
+            pid = int(row["pid"])
+            stored_ticks = row.get("start_ticks")
+            current_ticks = _proc_start_ticks(pid)
+            if not _pid_alive(pid):
+                cls._record_vanished_run(thread_id, pid)
+                store.delete_active_run(thread_id)
+                continue
+            if stored_ticks is not None and current_ticks is not None and int(stored_ticks) != current_ticks:
+                print(
+                    f"[adopt] skip pid {pid} on {thread_id}: pid was reused by another process",
+                    flush=True,
+                )
+                cls._record_vanished_run(thread_id, pid)
+                store.delete_active_run(thread_id)
+                continue
+            if stored_ticks is None and current_ticks is not None:
+                # B82 以前に書かれた行: ここで起動時刻を補完し、次回の再起動から検証できるようにする
+                try:
+                    store.set_active_run_start_ticks(thread_id, pid, current_ticks)
+                except Exception:
+                    pass
+            with cls._lock:
+                cls._adopted[thread_id] = pid
+            adopted.append(row)
         return adopted
+
+    @classmethod
+    def _record_vanished_run(cls, thread_id: str, pid: int) -> None:
+        """bridge 停止中に終わった run を「終了 run」として記録する（通知の根拠を残す）。"""
+        try:
+            cls.record_adopted_exit(thread_id, pid)
+        except Exception:
+            pass
+
 
     @classmethod
     def adopted_pid(cls, thread_id: str) -> Optional[int]:
@@ -1509,6 +1564,8 @@ class ReplyDispatcher:
                     agent=thread.agent,
                     log_path=log_path,
                     cwd=cwd,
+                    # B82: 再起動後の pid 再利用を検出できるよう、起動時刻も残す
+                    start_ticks=_proc_start_ticks(proc.pid),
                 )
             except Exception:
                 pass
