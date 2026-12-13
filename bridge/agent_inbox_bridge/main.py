@@ -1430,13 +1430,29 @@ def bulk_update_thread_state(
     # 一括更新で N 件渡すと N 回フルスキャンになり、20件で約1秒かかっていた。
     # リクエストに現れる接頭辞のエージェントだけを1回ずつ列挙し、判定は集合で行う。
     prefixes = {tid.split(":", 1)[0] for tid in thread_ids}
-    existing: set[str] = set()
+    existing_threads: dict[str, ThreadSummary] = {}
     if "hermes" in prefixes:
-        existing.update(t.id for t in HermesAdapter.get_threads())
+        existing_threads.update({t.id: t for t in HermesAdapter.get_threads()})
     if "agy" in prefixes:
-        existing.update(t.id for t in AgyAdapter.get_threads())
+        existing_threads.update({t.id: t for t in AgyAdapter.get_threads()})
     if "opencode" in prefixes:
-        existing.update(t.id for t in OpenCodeAdapter.get_threads())
+        existing_threads.update({t.id: t for t in OpenCodeAdapter.get_threads()})
+    existing = set(existing_threads)
+
+    # B85: 一括状態更新も thread_states に「状態行」を作る。ここで pending な exec_policy を
+    # 先に解決しないと、作成時に要求した readonly/standard が既定の yolo の状態行に潰され、
+    # 以後 pending の候補条件（状態行がまだ無い）を満たさず永久に適用されない
+    # （実測: bulk-state(既読) 直後の詳細 exec_policy=yolo / 返信 argv に --yolo）。
+    # 対象はリクエストに含まれる実在スレッドだけ（無関係なスレッドへ横取りさせない）。
+    if existing_threads:
+        try:
+            _bind_pending_exec_policies(
+                store,
+                [existing_threads[tid] for tid in thread_ids if tid in existing_threads],
+            )
+        except Exception:
+            # 紐付け失敗で一括更新そのものを壊さない
+            pass
 
     updated_ids: list[str] = []
     not_found_ids: list[str] = []

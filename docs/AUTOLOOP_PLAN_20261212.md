@@ -218,6 +218,14 @@
   cancel の前に `RunQueue.count(thread_id) > 0` を確認して 409（run もキューも触らない）。
   pytest 3件。
 
+- [x] **B85 (bridge) 一括状態更新が pending な exec_policy を潰す（継続モードで発見）**:
+  `POST /threads/bulk-state` はアダプタの一覧を自前で引いて `thread_states` を書くため、
+  `_bind_pending_exec_policies` を通らずに「状態行」を先に作っていた。pending の候補条件は
+  「状態行がまだ無いスレッド」なので、作成直後にアプリの一括既読/アーカイブが走ると
+  要求した `readonly` が既定 `yolo` に化け、以後の返信が全権限で走る（実測: 隔離probeで
+  詳細 `exec_policy=yolo` / 返信 argv に `--yolo`）。書き込み前に、リクエストに含まれる
+  実在スレッドだけを対象に pending を解決する。pytest 4件（明示 patch が勝つ/横取りしない/未知IDで消費しない）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

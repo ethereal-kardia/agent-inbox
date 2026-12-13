@@ -21,7 +21,12 @@ def _install_fake_hermes(tmp_path, monkeypatch, name="fake_hermes.sh"):
     fake_bin = tmp_path / name
     fake_bin.write_text(
         "#!/usr/bin/env bash\n"
-        'printf \'%s\\n\' "$@" > "$ARGV_OUT"\n',
+        # 同一テスト内で create_session と reply の偽バイナリが並行して走るため、
+        # 直接 `>` で書くと「サイズ>0 を確認 → 読み出し」の間に切り詰められて
+        # 空argvを読むことがある（実測 1/19 で flake）。一時ファイル + mv で原子的に置換する。
+        'tmp="$ARGV_OUT.$$.tmp"\n'
+        'printf \'%s\\n\' "$@" > "$tmp"\n'
+        'mv "$tmp" "$ARGV_OUT"\n',
         encoding="utf-8",
     )
     fake_bin.chmod(0o755)

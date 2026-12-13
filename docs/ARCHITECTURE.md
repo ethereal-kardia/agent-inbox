@@ -103,6 +103,11 @@ flowchart TB
 - `POST /api/v1/threads` の初回プロンプト（`ReplyDispatcher.create_session`）も同じ `resolve_exec_flags` を通す。
   以前は `--yolo` / `--auto` / `--dangerously-skip-permissions` 固定で、readonly/standard で作ったスレッドの
   「最初の1回」だけ全権限で走っていた（2026-12-13 修正）。dispatch ログには `create_session ... policy=<実効値>` を残す。
+- `POST /api/v1/threads/bulk-state` も `thread_states` に状態行を作るため、書き込み前に pending を解決する
+  （B85）。解決しないと、作成直後にアプリの一括既読/アーカイブが走った場合、要求した `readonly` が
+  既定 `yolo` の状態行に潰され、pending の候補条件（状態行がまだ無い）も満たさず永久に適用されない
+  （実測: bulk-state 直後の詳細 `exec_policy=yolo` / 返信 argv に `--yolo`）。対象はリクエストに含まれる
+  実在スレッドだけに限り、無関係なスレッドへは紐付けない。明示 `exec_policy` を含む patch は従来どおり patch が勝つ。
 
 解決表（`adapters.py: resolve_exec_flags` の実装。実バイナリの `--help` で確認したフラグのみ使用）:
 
