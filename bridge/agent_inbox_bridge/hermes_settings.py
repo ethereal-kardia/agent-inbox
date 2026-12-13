@@ -23,9 +23,15 @@ def read_hermes_settings() -> Dict[str, object]:
     cfg_path = os.path.expanduser(os.environ.get("HERMES_CONFIG_YAML", "~/.hermes/config.yaml"))
     base_urls: List[str] = []
     default_model = ""
+    default_provider = ""
     config_context_length: Optional[int] = None
     global_reasoning = ""
     reasoning_overrides: Dict[str, str] = {}
+    # model_overrides.<provider>.<model>.context_window — Hermes が実際に使う per-model 上限。
+    # ここを読まないと「アプリの表示」と「Hermes の実効値」が食い違う（deepseek 128K 問題）。
+    raw_model_overrides: Dict[str, Dict[str, Dict[str, str]]] = {}
+    mo_provider: Optional[str] = None
+    mo_model: Optional[str] = None
 
     if os.path.isfile(cfg_path):
         try:
@@ -39,6 +45,22 @@ def read_hermes_settings() -> Dict[str, object]:
                 if line and not line[0].isspace() and ":" in line:
                     section = line.split(":", 1)[0].strip()
                     in_overrides = False
+                    mo_provider = mo_model = None
+                    continue
+                if section == "model_overrides":
+                    # 2段ネスト（provider -> model -> field）をインデントで読む
+                    if ":" not in stripped:
+                        continue
+                    mo_key, _, mo_val = stripped.partition(":")
+                    mo_key = mo_key.strip().strip("\"'")
+                    mo_val = mo_val.split("#", 1)[0].strip().strip("\"'")
+                    mo_indent = len(line) - len(line.lstrip(" "))
+                    if mo_indent <= 2:
+                        mo_provider, mo_model = mo_key, None
+                    elif mo_indent <= 4:
+                        mo_model = mo_key
+                    elif mo_provider and mo_model:
+                        raw_model_overrides.setdefault(mo_provider, {}).setdefault(mo_model, {})[mo_key] = mo_val
                     continue
                 if section == "model":
                     if stripped.startswith("base_url:"):
@@ -53,6 +75,10 @@ def read_hermes_settings() -> Dict[str, object]:
                         val = stripped.split(":", 1)[1].split("#", 1)[0].strip().strip("\"'")
                         if val.isdigit():
                             config_context_length = int(val)
+                    elif stripped.startswith("provider:") and not default_provider:
+                        val = stripped.split(":", 1)[1].split("#", 1)[0].strip().strip("\"'")
+                        if val:
+                            default_provider = val
                 elif section == "agent":
                     if stripped.startswith("reasoning_overrides:"):
                         in_overrides = True
@@ -111,15 +137,43 @@ def read_hermes_settings() -> Dict[str, object]:
         except Exception:
             pass
 
+    # 平坦化: model_id(lower) -> context_window。provider ごとに同名モデルがある場合は後勝ち
+    # （実運用では provider は1つに定まるので衝突しない）。
+    model_overrides: Dict[str, int] = {}
+    for _prov, _models in raw_model_overrides.items():
+        for _mname, _fields in _models.items():
+            _raw = str(_fields.get("context_window", "")).strip()
+            if _raw.isdigit() and int(_raw) > 0:
+                model_overrides[_mname.strip().lower()] = int(_raw)
+
     return {
         "base_urls": base_urls,
         "default_model": default_model,
+        "default_provider": default_provider,
         "config_context_length": config_context_length,
+        "model_overrides": model_overrides,
         "global_reasoning": global_reasoning,
         "reasoning_overrides": reasoning_overrides,
         "model_contexts": model_contexts,
         "recipe_max_map": recipe_max_map,
     }
+
+
+def _parse_provider_ids(text: str) -> List[str]:
+    """config.yaml のトップレベル `providers:` セクション直下の provider キーを拾う。"""
+    out: List[str] = []
+    in_providers = False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line and not line[0].isspace():
+            in_providers = line.split(":", 1)[0].strip() == "providers"
+            continue
+        if in_providers and line.startswith("  ") and not line.startswith("    "):
+            key = line.strip().split(":", 1)[0].strip().strip("\"'")
+            if key:
+                out.append(key)
+    return out
 
 
 def apply_hermes_context_length(bin_path: str, model_clean: str, context_length: int) -> None:
@@ -157,14 +211,19 @@ def apply_hermes_context_length(bin_path: str, model_clean: str, context_length:
         )
     )
     if is_default_target:
-        try:
-            subprocess.run(
-                [bin_path, "config", "set", "model.context_length", str(context_length)],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
+        # Hermes の実効値は model_overrides（per-model）が正。グローバル model.context_length は
+        # 他のモデルまで巻き添えで絞るので、provider が分かる時はそちらへ書く。
+        provider = str(settings.get("default_provider") or "").strip()
+        model_key = target_key.split("/", 1)[-1].strip()
+        if provider and model_key:
+            dotted = "model_overrides.{}.{}.context_window".format(
+                provider, model_key.replace(".", "\\.")
             )
+            cmd = [bin_path, "config", "set", dotted, str(context_length)]
+        else:
+            cmd = [bin_path, "config", "set", "model.context_length", str(context_length)]
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=False)
         except Exception:
             pass
 
@@ -178,21 +237,46 @@ def build_hermes_model_option(model_id: str, label: str, settings: Dict[str, obj
     reasoning_overrides: Dict[str, str] = settings.get("reasoning_overrides", {})  # type: ignore[assignment]
     global_reasoning = str(settings.get("global_reasoning") or "")
 
-    if low.startswith("gemini/") or low.startswith("google/"):
+    if model_id in recipe_max_map:
+        # ローカル配備の max_model_len は実測値なので最優先（素の推定で上書きしない）
+        max_ctx = recipe_max_map[model_id]
+    elif low.startswith("gemini/") or low.startswith("google/"):
         max_ctx = 1048576
     elif "glm-5.3-flash" in low:
         max_ctx = 524288
     elif "qwen3.8-flash" in low:
         max_ctx = 262144
+    elif "deepseek-v4" in low:
+        # opencode-go /v1/models の limit.context 実測値（v4.1-flash / v4-pro とも 1M）
+        max_ctx = 1000000
     elif "deepseek" in low or "glm-5.2" in low:
         max_ctx = 131072
-    elif model_id in recipe_max_map:
-        max_ctx = recipe_max_map[model_id]
     else:
         max_ctx = 131072
 
+    overrides_ctx: Dict[str, int] = settings.get("model_overrides", {})  # type: ignore[assignment]
+
+    def _override_ctx_for(mid: str) -> Optional[int]:
+        """model_overrides を model_id の表記ゆれ（provider 接頭辞あり/なし）越しに引く。"""
+        m = (mid or "").strip().lower()
+        if not m:
+            return None
+        if m in overrides_ctx:
+            return overrides_ctx[m]
+        tail = m.rsplit("/", 1)[-1]
+        if tail in overrides_ctx:
+            return overrides_ctx[tail]
+        for key in sorted(overrides_ctx, key=len, reverse=True):
+            if key and (key in m or key in tail):
+                return overrides_ctx[key]
+        return None
+
+    ov_ctx = _override_ctx_for(model_id)
+
     if model_id in model_contexts:
         def_ctx = model_contexts[model_id]
+    elif ov_ctx:
+        def_ctx = ov_ctx
     elif isinstance(config_ctx, int) and config_ctx > 0 and default_model and (
         model_id == default_model or default_model in model_id
     ):
@@ -203,6 +287,9 @@ def build_hermes_model_option(model_id: str, label: str, settings: Dict[str, obj
         def_ctx = 262144
     else:
         def_ctx = 131072
+
+    # 上限は「モデルの素の能力」の下限として扱う（override の方が大きい場合はそちらを採る）
+    max_ctx = max(max_ctx, def_ctx)
 
     ctx_opts = sorted({c for c in STANDARD_CONTEXT_PRESETS if c <= max_ctx} | {def_ctx, max_ctx})
 

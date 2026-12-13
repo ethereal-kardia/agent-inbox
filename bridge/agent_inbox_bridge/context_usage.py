@@ -1,7 +1,11 @@
 """B64: スレッドのコンテキスト使用量を解決する（実測できるものだけ実測する）。
 
-- context_length（上限）の解決順: 既知モデル表 -> config.yaml の model.context_length
-  -> 環境変数 AGENT_INBOX_CONTEXT_OVERRIDES(JSON)。未知は None（推測値を返さない）。
+- context_length（上限）の解決順: 環境変数 AGENT_INBOX_CONTEXT_OVERRIDES(JSON)
+  -> config.yaml の model_overrides.<provider>.<model>.context_window（Hermes の実効値）
+  -> config.yaml の model.context_length（グローバル）
+  -> 既知モデル表。未知は None（推測値を返さない）。
+  明示設定を表より先に見るのは、表が世代遅れのとき「アプリの表示」と「Hermes が実際に使う値」が
+  食い違うため（deepseek-v4.1-flash が 128K と表示されていた件）。
 - used_tokens（現在値）はアダプタごとに事情が違う:
   * hermes: `messages.token_count` は実DBで全件 NULL のため使わない。
     active=1 の content+reasoning の文字数から近似推計する（source="estimated"）。
@@ -35,7 +39,9 @@ MODEL_CONTEXT_LENGTHS: Dict[str, int] = {
     "gpt-5": 400000,
     "o4-mini": 200000,
     "o3": 200000,
-    # DeepSeek（API 128K）
+    # DeepSeek（旧 API は 128K、v4 系は 1M。opencode-go /v1/models の limit.context 実測値）
+    "deepseek-v4.1-flash": 1000000,
+    "deepseek-v4": 1000000,
     "deepseek": 128000,
     # Qwen / GLM（このホストの model_registry 表示上限に一致）
     "qwen3.8-flash": 262144,
@@ -87,22 +93,42 @@ def _load_env_overrides() -> Dict[str, int]:
 
 
 def resolve_context_length(model: Optional[str]) -> Tuple[Optional[int], Optional[str]]:
-    """(上限トークン数, 出所) を返す。未知なら (None, None)。"""
+    """(上限トークン数, 出所) を返す。未知なら (None, None)。
+
+    明示設定（env -> model_overrides -> config）を既知モデル表より先に評価する。
+    表は「何も設定していないときの当たり値」であって、Hermes の実効値を上書きしてはいけない。
+    """
     if not model:
         return None, None
     low = model.strip().lower()
-    for key in sorted(MODEL_CONTEXT_LENGTHS, key=len, reverse=True):
-        if key in low:
-            return MODEL_CONTEXT_LENGTHS[key], "model_table"
+
+    for key, val in _load_env_overrides().items():
+        if key.strip().lower() == low:
+            return val, "env_override"
+
+    try:
+        overrides = read_hermes_settings().get("model_overrides") or {}
+    except Exception:
+        overrides = {}
+    if isinstance(overrides, dict) and overrides:
+        norm = {str(k).strip().lower(): v for k, v in overrides.items()}
+        if low in norm:
+            return int(norm[low]), "model_overrides"
+        # model_id に接頭辞が付く場合（vllm/xxx など）は長いキー優先で部分一致
+        for key in sorted(norm, key=len, reverse=True):
+            if key and key in low:
+                return int(norm[key]), "model_overrides"
+
     try:
         config_ctx = read_hermes_settings().get("config_context_length")
     except Exception:
         config_ctx = None
     if isinstance(config_ctx, int) and not isinstance(config_ctx, bool) and config_ctx > 0:
         return config_ctx, "config"
-    for key, val in _load_env_overrides().items():
-        if key.strip().lower() == low:
-            return val, "env_override"
+
+    for key in sorted(MODEL_CONTEXT_LENGTHS, key=len, reverse=True):
+        if key in low:
+            return MODEL_CONTEXT_LENGTHS[key], "model_table"
     return None, None
 
 

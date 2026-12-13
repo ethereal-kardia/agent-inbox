@@ -106,8 +106,8 @@ def test_hermes_context_usage_estimated_and_cumulative(client, tmp_path, monkeyp
     assert body["thread_id"] == "hermes:hc1"
     assert body["agent"] == "hermes"
     assert body["model"] == "deepseek-v4.1-flash"
-    # 既知モデル表（deepseek 系）から解決
-    assert body["context_length"] == 128000
+    # 既知モデル表（deepseek-v4 系 = 1M。opencode-go /v1/models の limit.context 実測値）
+    assert body["context_length"] == 1000000
     assert body["context_length_source"] == "model_table"
     # 4000/4 + 5 + reasoning 8/4=2 = 1007（inactive 8000文字は数えない）
     assert body["used_tokens"] == 1007
@@ -118,7 +118,7 @@ def test_hermes_context_usage_estimated_and_cumulative(client, tmp_path, monkeyp
         "cache_read_tokens": 50,
         "estimated_cost_usd": 0.0123,
     }
-    assert body["percent"] == round(1007 * 100.0 / 128000, 1)
+    assert body["percent"] == round(1007 * 100.0 / 1000000, 1)
     assert body["message_count"] == 3
 
 
@@ -155,6 +155,35 @@ def test_context_length_from_config(client, tmp_path, monkeypatch):
     body = client.get("/api/v1/threads/hermes:hc1/context", headers=headers).json()
     assert body["context_length"] == 65536
     assert body["context_length_source"] == "config"
+
+
+def test_context_length_from_model_overrides(client, tmp_path, monkeypatch):
+    """model_overrides（Hermes の実効値）が既知モデル表より優先されること。
+
+    deepseek-v4.1-flash は表では 1M だが、model_overrides で 262144 に絞っていれば
+    アプリの表示も 262144 でなければ「見えてる値と実態が違う」状態になる。
+    """
+    db = tmp_path / "hermes_mo.db"
+    _seed_hermes_db(db, model="deepseek-v4.1-flash")
+    cfg = tmp_path / "config_mo.yaml"
+    cfg.write_text(
+        "model:\n"
+        "  default: deepseek-v4.1-flash\n"
+        "model_overrides:\n"
+        "  opencode-go:\n"
+        "    deepseek-v4.1-flash:\n"
+        "      context_window: 262144\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_STATE_DB", str(db))
+    monkeypatch.setenv("HERMES_CONFIG_YAML", str(cfg))
+    monkeypatch.delenv("AGENT_INBOX_CONTEXT_OVERRIDES", raising=False)
+
+    headers = _get_auth_headers(client)
+    body = client.get("/api/v1/threads/hermes:hc1/context", headers=headers).json()
+    assert body["context_length"] == 262144
+    assert body["context_length_source"] == "model_overrides"
+    assert body["percent"] == round(1007 * 100.0 / 262144, 1)
 
 
 def test_context_length_from_env_override(client, tmp_path, monkeypatch):

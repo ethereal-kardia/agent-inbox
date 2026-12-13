@@ -106,3 +106,56 @@ def test_create_hermes_session_invalid_options_returns_400(client):  # noqa: F81
         headers=headers,
     )
     assert res2.status_code == 400
+
+def test_hermes_deepseek_v4_offers_256k_and_1m(tmp_path, monkeypatch):
+    """deepseek-v4 系は 1M 窓。以前は 131072 に丸めていて 256K/500K が選べなかった。"""
+    from agent_inbox_bridge.hermes_settings import build_hermes_model_option, read_hermes_settings
+
+    cfg_yaml = tmp_path / "config.yaml"
+    cfg_yaml.write_text(
+        "model:\n"
+        "  default: deepseek-v4.1-flash\n"
+        "  provider: opencode-go\n"
+        "model_overrides:\n"
+        "  opencode-go:\n"
+        "    deepseek-v4.1-flash:\n"
+        "      context_window: 262144\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_CONFIG_YAML", str(cfg_yaml))
+    monkeypatch.setenv("HERMES_MODEL_CONTEXTS_JSON", str(tmp_path / "none.json"))
+
+    settings = read_hermes_settings()
+    assert settings["model_overrides"] == {"deepseek-v4.1-flash": 262144}
+
+    opt = build_hermes_model_option("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", settings)
+    assert opt.default_context_length == 262144
+    assert opt.max_context_length == 1000000
+    assert 262144 in opt.context_options
+    assert 524288 in opt.context_options
+
+
+def test_apply_context_for_default_model_writes_model_overrides(tmp_path, monkeypatch):
+    """既定モデルの文脈長変更はグローバルではなく model_overrides に書く（他モデルを巻き込まない）。"""
+    from agent_inbox_bridge.hermes_settings import apply_hermes_context_length
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "model:\n  default: deepseek-v4.1-flash\n  provider: opencode-go\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_CONFIG_YAML", str(cfg))
+    monkeypatch.setenv("HERMES_MODEL_CONTEXTS_JSON", str(tmp_path / "ctx.json"))
+
+    calls = []
+    monkeypatch.setattr(
+        "agent_inbox_bridge.hermes_settings.subprocess.run",
+        lambda cmd, **kw: calls.append(list(cmd)),
+    )
+    apply_hermes_context_length("/bin/hermes", "deepseek-v4.1-flash", 524288)
+
+    assert calls, "hermes config set が呼ばれていない"
+    cmd = calls[0]
+    assert cmd[:3] == ["/bin/hermes", "config", "set"]
+    assert cmd[3] == r"model_overrides.opencode-go.deepseek-v4\.1-flash.context_window"
+    assert cmd[4] == "524288"
+    assert json.loads((tmp_path / "ctx.json").read_text(encoding="utf-8"))["deepseek-v4.1-flash"] == 524288
