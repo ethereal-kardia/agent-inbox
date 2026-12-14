@@ -403,6 +403,14 @@
   実測: 追跡外の TERM 無視偽 hermes で `/cancel` が True、9秒後もプロセス生存。
   cmdline 検証を通った pid に `_schedule_adopted_kill`（猶予後 SIGKILL・直前再確認・非リーダーは killpg しない）を張る。pytest 3件。
 
+- [x] **B110 (android) 完了通知が同一スレッドの最古の run を表示する（継続モードで発見・N1）**:
+  通知IDはスレッド単位で1つ（`notificationIdFor`）なのに、1回のポーリングで観測した
+  同一スレッドの終了 run を全部 post していた。`runsToNotify` は新しい順に並ぶため、
+  最後に post した**最古**の run が通知スロットに残り、キュー(N2)で「失敗→成功」と
+  連続しても「失敗」と表示され、しかも同じスレッドで複数回鳴っていた
+  （実測: 同一スレッド3 run で posts=3 / surviving=01:00:00・failed=true）。
+  `latestRunPerThread` で1スレッド=最新1件に落とす。JUnit 9件追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

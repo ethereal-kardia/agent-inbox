@@ -42,12 +42,15 @@ class RunWatchAccuracyTest {
     }
 
     @Test
-    fun sameThreadDifferentRunsAreBothNotified() {
+    fun dedupeKeepsSameThreadDifferentRuns() {
+        // dedupe は「同じ run の重複」だけを畳む（別 run は残す）。
+        // post 段では latestRunPerThread で1スレッド1通知に落とす（B110）。
         val runs = listOf(
             run("a", finishedAt = "2026-12-13T02:00:00+00:00"),
             run("a", finishedAt = "2026-12-13T01:00:00+00:00")
         )
         assertEquals(2, dedupeFinishedRuns(runs).size)
+        assertEquals(1, latestRunPerThread(dedupeFinishedRuns(runs)).size)
     }
 
     @Test

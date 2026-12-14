@@ -52,8 +52,11 @@ class RunWatchWorker(
         }.getOrNull()
 
         // 初回観測は基準合わせだけして通知しない（インストール直後の一斉通知を防ぐ）。
+        // B110: 同一スレッドで複数 run が終わっている時は最新1件だけ post する。
+        // 通知IDはスレッド単位で1つなので、全部 post すると最古の内容が残るうえ
+        // 同じスレッドで何度も鳴る（キュー(N2)の連続実行で普通に起きる）。
         val toNotify = if (snapshot.baselineSet) {
-            dedupeFinishedRuns(runsToNotify(finishedRuns, snapshot.finishedWatermark))
+            latestRunPerThread(dedupeFinishedRuns(runsToNotify(finishedRuns, snapshot.finishedWatermark)))
         } else {
             emptyList()
         }

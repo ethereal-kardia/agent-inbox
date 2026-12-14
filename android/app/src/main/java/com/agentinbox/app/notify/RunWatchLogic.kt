@@ -41,6 +41,28 @@ fun runFinishedKey(run: ThreadRunStatus): String? {
     return "${run.threadId}@$finishedAt"
 }
 
+/**
+ * スレッドごとに finished_at が最新の run だけを残す。
+ *
+ * 通知IDはスレッド単位で1つ（`notificationIdFor`）なので、同じスレッドの複数 run を
+ * post すると *最後に post した1件* だけが残る。`runsToNotify` は新しい順に並ぶため、
+ * そのまま post すると最古の run の内容（失敗/成功・exit_code）が残り、
+ * キュー(N2)で「失敗→成功」と連続した時に「失敗」と通知されてしまう。
+ * 最新のみを残して1スレッド=1通知にする（並びは入力順＝新しい順を維持）。
+ */
+fun latestRunPerThread(runs: List<ThreadRunStatus>): List<ThreadRunStatus> {
+    val newest = HashMap<String, Long>()
+    for (run in runs) {
+        val finishedMs = run.finishedAt?.let(::parseIsoMillis) ?: continue
+        val prev = newest[run.threadId]
+        if (prev == null || finishedMs > prev) newest[run.threadId] = finishedMs
+    }
+    return runs.filter { run ->
+        val finishedMs = run.finishedAt?.let(::parseIsoMillis)
+        finishedMs != null && finishedMs == newest[run.threadId]
+    }
+}
+
 /** finished_at で一意化する（新しい順のリストはそのまま、重複は先頭を残す）。 */
 fun dedupeFinishedRuns(runs: List<ThreadRunStatus>): List<ThreadRunStatus> {
     val seen = HashSet<String>()
