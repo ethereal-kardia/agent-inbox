@@ -152,20 +152,23 @@ def _hermes_thread_from_row(row, now: float) -> ThreadSummary:
 
 class HermesAdapter:
     @staticmethod
-    def get_threads() -> List[ThreadSummary]:
+    def get_threads(limit: Optional[int] = None) -> List[ThreadSummary]:
+        """一覧用の全セッション（`limit` 指定時は更新の新しい順にその件数だけ）。"""
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
-            rows = conn.execute(
-                _HERMES_THREAD_SELECT
-                + """
+            sql = _HERMES_THREAD_SELECT + """
                 WHERE COALESCE(s.hidden, 0) = 0
                 ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
                 """
-            ).fetchall()
+            params: tuple = ()
+            if limit is not None:
+                sql += " LIMIT ?"
+                params = (int(limit),)
+            rows = conn.execute(sql, params).fetchall()
         finally:
             conn.close()
 
@@ -374,7 +377,8 @@ class HermesAdapter:
 
 class AgyAdapter:
     @staticmethod
-    def get_threads() -> List[ThreadSummary]:
+    def get_threads(limit: Optional[int] = None) -> List[ThreadSummary]:
+        """一覧用の会話（`limit` 指定時は更新の新しい順にその件数だけ）。"""
         db_path = os.path.expanduser(
             os.environ.get("AGY_SUMMARIES_DB", "~/.gemini/antigravity-cli/conversation_summaries.db")
         )
@@ -383,15 +387,18 @@ class AgyAdapter:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
-            rows = conn.execute(
-                """
+            sql = """
                 SELECT conversation_id, title, preview, step_count,
                        last_modified_time, status, not_fully_idle, workspace_uris
                 FROM conversation_summaries
                 WHERE COALESCE(parent_conversation_id, '') = ''
                 ORDER BY last_modified_time DESC
                 """
-            ).fetchall()
+            params: tuple = ()
+            if limit is not None:
+                sql += " LIMIT ?"
+                params = (int(limit),)
+            rows = conn.execute(sql, params).fetchall()
         finally:
             conn.close()
 
@@ -697,10 +704,12 @@ class OpenCodeAdapter:
         return threads
 
     @staticmethod
-    def get_threads() -> List[ThreadSummary]:
+    def get_threads(limit: Optional[int] = None) -> List[ThreadSummary]:
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return []
+        # 上限は MAX_SESSIONS。`limit` 指定時はその範囲内でさらに絞る。
+        effective = OpenCodeAdapter.MAX_SESSIONS if limit is None else min(int(limit), OpenCodeAdapter.MAX_SESSIONS)
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
@@ -712,7 +721,7 @@ class OpenCodeAdapter:
                 ORDER BY time_updated DESC
                 LIMIT ?
                 """,
-                (OpenCodeAdapter.MAX_SESSIONS,),
+                (effective,),
             ).fetchall()
             return OpenCodeAdapter._threads_from_rows(conn, rows)
         finally:

@@ -348,15 +348,27 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
             pass
 
 
-def _load_raw_threads(enabled: set) -> list[ThreadSummary]:
-    """有効エージェントのアダプタから生スレッド一覧を集約する。"""
+def _load_raw_threads(enabled: set, limit: Optional[int] = None) -> list[ThreadSummary]:
+    """有効エージェントのアダプタから生スレッド一覧を集約する。
+
+    `limit` を渡すと各アダプタの ORDER BY（更新の新しい順）に LIMIT を押し込み、
+    「新しい順に limit 件」だけを読む。一覧の1ページ分しか要らない時に全件の
+    `ThreadSummary` を組み立てないための経路（B125）。
+    紐付け（B83/B90）は全列挙が前提の副作用なので、未解決の紐付けがある間は
+    limit を無視して従来どおり全件を読む（呼び出し側も `_can_limit_thread_list()` で判定済み）。
+    """
+    if limit is not None and _pending_bindings_exist():
+        limit = None
     raw_threads: list[ThreadSummary] = []
     if "hermes" in enabled:
-        raw_threads.extend(HermesAdapter.get_threads())
+        raw_threads.extend(HermesAdapter.get_threads(limit))
     if "agy" in enabled:
-        raw_threads.extend(AgyAdapter.get_threads())
+        raw_threads.extend(AgyAdapter.get_threads(limit))
     if "opencode" in enabled:
-        raw_threads.extend(OpenCodeAdapter.get_threads())
+        raw_threads.extend(OpenCodeAdapter.get_threads(limit))
+    if limit is not None:
+        # 全列挙経路でだけ走る紐付けの副作用は、部分列挙では起こさない
+        return raw_threads
     # B90: 新規セッション作成の初回プロンプトを run として追跡対象に載せる。
     # B93: 先に対応付けることで、作成時の exec_policy を「その run のスレッド」へ
     # 直接適用できる（同じ一覧リクエスト内で解決する）。
@@ -370,6 +382,43 @@ def _load_raw_threads(enabled: set) -> list[ThreadSummary]:
         # 紐付け失敗で一覧取得自体を壊さない
         pass
     return raw_threads
+
+
+def _can_limit_thread_list(
+    *,
+    agent: Optional[str],
+    status: Optional[str],
+    q: Optional[str],
+    workspace: Optional[str],
+    label: Optional[str],
+    unread_only: bool,
+    pinned_only: bool,
+    starred_only: bool,
+    running_only: bool,
+    has_note: bool,
+    include_archived: bool,
+    snoozed_only: bool,
+    include_snoozed: bool,
+    overrides: dict,
+) -> bool:
+    """`GET /api/v1/threads` を LIMIT 押し込み経路で捌いてよいか（B125）。
+
+    押し込みは「フィルタ無し・アーカイブ込み・ピン留め無し・未解決の紐付け無し」の時だけ安全:
+    - フィルタ（q/agent/label/…）は状態オーバーレイや本文に依存し、件数を押し込むと
+      ページ外の該当スレッドを取り落とす。
+    - 並び順の第一キーが pinned なので、ピン留めが1つでもあるとページ外のピンを取り落とす。
+    - 紐付け（B83/B90）は全列挙でしか進まない。
+    """
+    if any([agent, status, q, workspace, label, unread_only, pinned_only, starred_only,
+            running_only, has_note, snoozed_only]):
+        return False
+    if not include_archived or not include_snoozed:
+        return False
+    for state in overrides.values():
+        if state.get("pinned"):
+            return False
+    return not _pending_bindings_exist()
+
 
 
 def _load_thread_flags(enabled: set) -> list[dict]:
@@ -939,7 +988,49 @@ def list_threads(
 ):
     store = get_state_store()
     enabled = set(get_enabled_agents())
+    overrides = store.get_all_thread_states()
+
+    # B125: フィルタ無し・アーカイブ込みの一覧（アプリの通常リフレッシュ）は
+    # 各アダプタへ LIMIT を押し込み、1ページ分だけ読む。並び順は従来と同じ
+    # (pinned, updated_at) 降順なので結果は全列挙経路と一致する。
+    if _can_limit_thread_list(
+        agent=agent,
+        status=status,
+        q=q,
+        workspace=workspace,
+        label=label,
+        unread_only=unread_only,
+        pinned_only=pinned_only,
+        starred_only=starred_only,
+        running_only=running_only,
+        has_note=has_note,
+        include_archived=include_archived,
+        snoozed_only=snoozed_only,
+        include_snoozed=include_snoozed,
+        overrides=overrides,
+    ):
+        page = offset + limit
+        limited = _load_raw_threads(enabled, limit=page)
+        items_all = [apply_state_override(t, overrides.get(t.id)) for t in limited]
+        items_all.sort(key=lambda t: (1 if t.pinned else 0, parse_epoch(t.updated_at)), reverse=True)
+        # 件数は各アダプタの COUNT（本文を読まない軽量経路）で数える。
+        # フィルタ無し・アーカイブ込みなので、全件数＝count_threads() の合計と一致する。
+        total = 0
+        if "hermes" in enabled:
+            total += HermesAdapter.count_threads()
+        if "agy" in enabled:
+            total += AgyAdapter.count_threads()
+        if "opencode" in enabled:
+            total += OpenCodeAdapter.count_threads()
+        return ThreadListResponse(
+            items=items_all[offset : offset + limit],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
     raw_threads = _load_raw_threads(enabled)
+    # 紐付け（B83）が全列挙経路で状態を書くので、オーバーレイは列挙後に読み直す
     overrides = store.get_all_thread_states()
     threads = [
         apply_state_override(t, overrides.get(t.id))

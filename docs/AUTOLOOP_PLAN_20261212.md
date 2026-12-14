@@ -506,6 +506,19 @@
   8本並列 pump の直列化（同一スレッドで in_flight が 1 を超えない）、実行中に積んだ24件の drain が
   ちょうど1回ずつ走ること。pump の thread lock を外す mutation で2本目が fail（in_flight=14）することを確認済み。
 
+- [x] **B125 (bridge) 一覧の1ページ取得が全件列挙のコストを払う（継続モードで発見・性能）**:
+  アプリは一覧更新のたびに `GET /api/v1/threads?limit=150&include_archived=true` を叩くが、
+  各アダプタは全件（hermes 1347件の相関サブクエリ3本＋全 ThreadSummary 構築）を組み立ててから
+  Python 側で並べ替えて150件に切っていた。実DBコピー（2750スレッド）実測: `limit=50` p50 **242.6ms** /
+  `limit=150` p50 **241.1ms**。
+  対応: フィルタ無し・アーカイブ込み・ピン留め無し・未解決の紐付け無し（B83/B90 が全列挙を要する）の
+  時だけ、各アダプタの ORDER BY（更新の新しい順）に LIMIT を押し込む（`_can_limit_thread_list()`）。
+  total は本文を読まない `count_threads()` の合計、並び順は従来と同じ (pinned, updated_at) 降順。
+  修正後実測: `limit=50` **34.7ms**（7.0x）/ `limit=150` **97.9ms**（2.5x）。レスポンスは**バイト一致**
+  （34778 / 104943 bytes）。隔離 :8766（DBコピー）E2E: `/threads?limit=150` **200 / 150件 / total=2750 /
+  70.1ms**・更新降順・`?q=` は従来経路で 200。全列挙経路と items/total の一致を5通り（limit/offset）で固定する
+  `test_thread_list_limit_pushdown.py` 7件を追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

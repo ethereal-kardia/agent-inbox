@@ -297,6 +297,22 @@ readonly の `-t` には **`vision` を入れてはいけない**（B122）。he
 - hidden なセッション・存在しないIDは従来どおり 404（単票の WHERE に `COALESCE(hidden,0)=0`）。
 - `GET /threads` / `/stats` / `/labels` は全件集計が本質なので対象外（従来どおり約100ms）。
 
+## 一覧の LIMIT 押し込み（B125）
+
+`GET /api/v1/threads` の1ページ取得も、以前は各アダプタが全件を `ThreadSummary` に組み立ててから
+Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。アプリは一覧更新のたびに
+`?limit=150&include_archived=true` を叩くので、2750スレッドでは毎回 240ms 前後かかっていた。
+
+- フィルタ無し・アーカイブ込み・ピン留め無し・未解決の紐付け無し（B83/B90 は全列挙が前提）の時だけ、
+  各アダプタの `ORDER BY`（更新の新しい順）に `LIMIT (offset+limit)` を押し込む（`_can_limit_thread_list()`）。
+- 押し込む時の `total` は本文を読まない `count_threads()` の合計で数える。
+- 並び順・`items`・`total` は全列挙経路と一致（`test_thread_list_limit_pushdown.py` で5通りの
+  limit/offset を固定）。実DBコピー実測: `limit=50` 242.6ms → **34.7ms**、`limit=150` 241.1ms → **97.9ms**
+  （レスポンスはバイト一致）。
+- ピン留めが1つでもある・フィルタ付き・アーカイブ除外の時は従来どおり全列挙（ページ外のピンや
+  該当スレッドを取り落とさないため）。
+
+
 ## 完了通知（Android）
 
 - 権限: `POST_NOTIFICATIONS`（Android 13+）。チャンネルは「Agent runs」。
