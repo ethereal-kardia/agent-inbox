@@ -108,6 +108,58 @@ def _like_pattern(term: str) -> str:
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
 
+# B144: 本文検索（hermes / opencode / agy index）の読み取り専用接続を使い回し、mmap を有効にする。
+#
+# 実DBコピー（hermes 1.07GB / opencode 299MB）・in-process 実測（2026-12-15）:
+#   hermes LIKE（2文字フォールバック）51.0ms → 28.1ms / hermes FTS 21.9ms → 13.8ms
+#   opencode LIKE 18.2ms → 12.8ms
+# 検索のたびに `sqlite3.connect()` で新しい読み取り専用接続を作っていたため、
+# 1) 接続ごとに SQLite がスキーマを読み直す、2) 全表走査（LIKE）が read() 経由で
+# ページを 1 ページずつ取りに行く、という2つのコストを毎回払っていた。
+# `PRAGMA mmap_size` は接続単位にしか効かないので、接続自体をスレッドローカルに
+# 再利用する（B139 の adapters._read_only_connection と同じ考え方）。
+# - `isolation_level=None`: 各 SELECT が独立トランザクション。他プロセス（hermes / opencode）
+#   のコミットは次のクエリからそのまま見える（読み取りトランザクションを跨いで保持しない）。
+# - DB ファイルが入れ替わった（dev/ino が変わった）時は張り直す（古い inode を読み続けない）。
+# - mmap は仮想アドレスだけを張り、実ページは OS のページキャッシュ（ファイル単位で共有）。
+#   スレッドが増えても物理メモリは重複しない。
+_SEARCH_CONN_LOCAL = threading.local()
+_SEARCH_CONN_MAX_FILES = 8
+_SEARCH_MMAP_SIZE = 1 << 30  # 1GiB（実DBの全表走査で 1.6〜1.8x）
+
+
+def _search_read_connection(db_path: str) -> sqlite3.Connection:
+    """検索用の読み取り専用接続をそのスレッドで使い回して返す（B144）。"""
+    st = os.stat(db_path)
+    key = (st.st_dev, st.st_ino)
+    cached = getattr(_SEARCH_CONN_LOCAL, "conns", None)
+    if cached is None:
+        cached = {}
+        _SEARCH_CONN_LOCAL.conns = cached
+    hit = cached.get(db_path)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    if hit is not None:
+        try:
+            hit[1].close()
+        except Exception:
+            pass
+        cached.pop(db_path, None)
+    if len(cached) >= _SEARCH_CONN_MAX_FILES:
+        for other in list(cached):
+            try:
+                cached[other][1].close()
+            except Exception:
+                pass
+        cached.clear()
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, isolation_level=None)
+    try:
+        conn.execute(f"PRAGMA mmap_size={_SEARCH_MMAP_SIZE}")
+    except Exception:
+        pass
+    cached[db_path] = (key, conn)
+    return conn
+
 # Hermes search
 def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
     """Search Hermes database for term."""
@@ -118,7 +170,7 @@ def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, st
         return {}
     
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = _search_read_connection(db_path)
         cursor = conn.cursor()
         
         # Check if FTS table exists
@@ -148,12 +200,14 @@ def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, st
                 for row in cursor.fetchall():
                     session_id = row[0]
                     content = row[1]
-                    
+                    sid = f"hermes:{session_id}"
+                    # 同じセッションで既に一致を採ったら（id 降順の先頭が勝つ）、
+                    # 後続行は NFKC 検証を丸ごと省く（結果は同じ・GIL 保持も短くなる）。
+                    if sid in results:
+                        continue
                     # Verify content contains the term (FTS5 might have false positives)
                     if normalize_text(content).find(term) != -1:
-                        sid = f"hermes:{session_id}"
-                        if sid not in results:
-                            results[sid] = content
+                        results[sid] = content
                 
                 return results
             
@@ -186,11 +240,6 @@ def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, st
     
     except Exception:
         return {}
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def default_search_db_path() -> str:
     """Get default search DB path."""
@@ -283,97 +332,103 @@ class AgySearchIndex:
             pass
         return docs
     
+    def _scan_transcripts(self, brain_dir: str) -> Dict[str, Tuple[float, int]]:
+        """brain_dir 直下の会話ディレクトリを1パスで舐め、transcript の (mtime, size) を返す。"""
+        scans: Dict[str, Tuple[float, int]] = {}
+        with os.scandir(brain_dir) as it:
+            for entry in it:
+                try:
+                    if not entry.is_dir():
+                        continue
+                    transcript_path = os.path.join(
+                        entry.path, ".system_generated", "logs", "transcript.jsonl"
+                    )
+                    st = os.stat(transcript_path)
+                except OSError:
+                    continue
+                scans[entry.name] = (st.st_mtime, st.st_size)
+        return scans
+
     def sync(self, brain_dir: Optional[str] = None) -> Dict[str, int]:
         """Sync index with brain directory."""
         if brain_dir is None:
             brain_dir = os.path.expanduser(os.environ.get("AGY_BRAIN_DIR", "~/.gemini/antigravity-cli/brain"))
-        
+
         if not os.path.exists(brain_dir):
             return {"indexed": 0, "skipped": 0, "removed": 0}
-        
-        # Get list of conversations
-        conv_dirs = []
-        for item in os.listdir(brain_dir):
-            item_path = os.path.join(brain_dir, item)
-            if os.path.isdir(item_path):
-                conv_dirs.append(item)
-        
-        # Get current indexed files
+
+        # B144: 旧実装は「listdir + isdir（全 conv）」「exists + stat（全 conv）」
+        # 「exists（indexed な conv ごと）」と FS を3回舐め、変更があっても無くても
+        # BEGIN/COMMIT を張っていた（実DB 654 conv で 7.2ms/検索）。
+        # scandir + 1回の stat にまとめ、差分が無ければ書き込みトランザクションを
+        # 一切張らずに返す（実測 2.3ms）。検出条件（mtime と size）と差分の適用は従来どおり。
+        try:
+            scans = self._scan_transcripts(brain_dir)
+        except OSError:
+            return {"indexed": 0, "skipped": 0, "removed": 0}
+
         with self.lock:
             conn = sqlite3.connect(self.db_path)
-            conn.execute("PRAGMA journal_mode=WAL")
-            
-            conn.execute("BEGIN")
-            
-            # Get current indexed files
-            cursor = conn.execute("SELECT conversation_id, mtime, size FROM indexed_files")
-            indexed_files = {
-                row[0]: (row[1], row[2]) 
-                for row in cursor.fetchall()
-            }
-            
-            # Process each conversation
-            indexed = 0
-            skipped = 0
-            removed = 0
-            
-            # Remove files that no longer exist
-            for cid in list(indexed_files.keys()):
-                if not os.path.exists(os.path.join(brain_dir, cid, ".system_generated", "logs", "transcript.jsonl")):
+            try:
+                cursor = conn.execute("SELECT conversation_id, mtime, size FROM indexed_files")
+                indexed_files = {
+                    row[0]: (row[1], row[2])
+                    for row in cursor.fetchall()
+                }
+
+                changed: List[str] = []
+                skipped = 0
+                for cid in scans:
+                    old = indexed_files.get(cid)
+                    mtime, size = scans[cid]
+                    if old is not None and old[0] == mtime and old[1] == size:
+                        skipped += 1
+                    else:
+                        changed.append(cid)
+                removed = [cid for cid in indexed_files if cid not in scans]
+
+                if not changed and not removed:
+                    return {"indexed": 0, "skipped": skipped, "removed": 0}
+
+                conn.execute("BEGIN")
+
+                for cid in removed:
                     conn.execute("DELETE FROM agy_docs_fts WHERE rowid IN (SELECT id FROM agy_docs WHERE conversation_id = ?)", (cid,))
                     conn.execute("DELETE FROM agy_docs WHERE conversation_id = ?", (cid,))
                     conn.execute("DELETE FROM indexed_files WHERE conversation_id = ?", (cid,))
-                    removed += 1
-            
-            # Process new/modified files
-            for cid in conv_dirs:
-                transcript_path = os.path.join(brain_dir, cid, ".system_generated", "logs", "transcript.jsonl")
-                if not os.path.exists(transcript_path):
-                    continue
-                
-                stat_info = os.stat(transcript_path)
-                current_mtime = stat_info.st_mtime
-                current_size = stat_info.st_size
-                
-                if cid in indexed_files:
-                    # Check if modified
-                    old_mtime, old_size = indexed_files[cid]
-                    if old_mtime == current_mtime and old_size == current_size:
-                        skipped += 1
-                        continue
-                
-                # Remove old records and insert new ones
-                conn.execute("DELETE FROM agy_docs_fts WHERE rowid IN (SELECT id FROM agy_docs WHERE conversation_id = ?)", (cid,))
-                conn.execute("DELETE FROM agy_docs WHERE conversation_id = ?", (cid,))
-                conn.execute("DELETE FROM indexed_files WHERE conversation_id = ?", (cid,))
-                
-                # Insert new docs
-                docs = self._extract_transcript_docs(transcript_path)
-                for role, content in docs:
-                    if content:
-                        conn.execute(
-                            "INSERT INTO agy_docs (conversation_id, role, content) VALUES (?, ?, ?)",
-                            (cid, role, content)
-                        )
-                
-                # Insert into FTS table
-                conn.execute(
-                    "INSERT INTO agy_docs_fts (rowid, content) SELECT id, content FROM agy_docs WHERE conversation_id = ?",
-                    (cid,)
-                )
-                
-                # Insert into indexed files
-                conn.execute(
-                    "INSERT INTO indexed_files VALUES (?, ?, ?)",
-                    (cid, current_mtime, current_size)
-                )
-                
-                indexed += 1
-            
-            conn.execute("COMMIT")
-            conn.close()
-        
-        return {"indexed": indexed, "skipped": skipped, "removed": removed}
+
+                indexed = 0
+                for cid in changed:
+                    transcript_path = os.path.join(
+                        brain_dir, cid, ".system_generated", "logs", "transcript.jsonl"
+                    )
+                    conn.execute("DELETE FROM agy_docs_fts WHERE rowid IN (SELECT id FROM agy_docs WHERE conversation_id = ?)", (cid,))
+                    conn.execute("DELETE FROM agy_docs WHERE conversation_id = ?", (cid,))
+                    conn.execute("DELETE FROM indexed_files WHERE conversation_id = ?", (cid,))
+
+                    docs = self._extract_transcript_docs(transcript_path)
+                    for role, content in docs:
+                        if content:
+                            conn.execute(
+                                "INSERT INTO agy_docs (conversation_id, role, content) VALUES (?, ?, ?)",
+                                (cid, role, content),
+                            )
+
+                    conn.execute(
+                        "INSERT INTO agy_docs_fts (rowid, content) SELECT id, content FROM agy_docs WHERE conversation_id = ?",
+                        (cid,),
+                    )
+                    conn.execute(
+                        "INSERT INTO indexed_files VALUES (?, ?, ?)",
+                        (cid, scans[cid][0], scans[cid][1]),
+                    )
+                    indexed += 1
+
+                conn.execute("COMMIT")
+            finally:
+                conn.close()
+
+        return {"indexed": indexed, "skipped": skipped, "removed": len(removed)}
 
     def get_stats(self) -> Dict[str, int]:
         """Return indexed conversation/document counts and database file size."""
@@ -417,8 +472,7 @@ class AgySearchIndex:
             self.sync(brain_dir)
         
         with self.lock:
-            conn = sqlite3.connect(self.db_path)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = _search_read_connection(self.db_path)
             
             results = {}
             
@@ -466,7 +520,6 @@ class AgySearchIndex:
                     if sid not in results:
                         results[sid] = content
             
-            conn.close()
             return results
 
 # Global singleton for AgySearchIndex
@@ -510,18 +563,32 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
     # その時だけ従来の Python パースへフォールバックする（結果は同じ）。
     rows = None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        # B144: 接続はスレッドローカルで再利用（+ mmap）。実測 18.2ms → 12.8ms。
+        conn = _search_read_connection(db_path)
+        # B141: 時間順の並び替えは軽量な rowid だけで行い、json_extract は並び替え後に実行する
+        # （旧実装は 17MB の data を含む行を並び替えてから text を展開していた）
+        # B142: 候補行を text パートだけに絞る。part は 36MB/13,142行のうち 33MB が
+        # tool パート（3,052行）で `$.text` を持たない＝結果に寄与しないのに、
+        # 全量 LIKE 走査されていた（実DBコピー実測: opencode 検索 44ms のうち約 24ms）。
+        # `$.text` を持つ行の data は必ず `{"type":"text"...` か `{"text":...` で
+        # 始まる（実DB 13,142行で例外 0）ので、接頭辞だけの LIKE（不一致なら数バイトで
+        # 打ち切り）を先に評価させ、該当行だけを全量 LIKE する。
+        rows = conn.execute(
+            "SELECT p.session_id, json_extract(p.data, '$.text') "
+            "FROM (SELECT rowid AS rid FROM part WHERE "
+            + _OPENCODE_TEXT_PART_PREFILTER +
+            " AND data LIKE ? "
+            "ORDER BY time_created DESC LIMIT 2000) t "
+            "JOIN part p ON p.rowid = t.rid",
+            (f"%{term}%",),
+        ).fetchall()
+    except Exception:
+        rows = None
+    if rows is None:
         try:
-            # B141: 時間順の並び替えは軽量な rowid だけで行い、json_extract は並び替え後に実行する
-            # （旧実装は 17MB の data を含む行を並び替えてから text を展開していた）
-            # B142: 候補行を text パートだけに絞る。part は 36MB/13,142行のうち 33MB が
-            # tool パート（3,052行）で `$.text` を持たない＝結果に寄与しないのに、
-            # 全量 LIKE 走査されていた（実DBコピー実測: opencode 検索 44ms のうち約 24ms）。
-            # `$.text` を持つ行の data は必ず `{"type":"text"...` か `{"text":...` で
-            # 始まる（実DB 13,142行で例外 0）ので、接頭辞だけの LIKE（不一致なら数バイトで
-            # 打ち切り）を先に評価させ、該当行だけを全量 LIKE する。
-            rows = conn.execute(
-                "SELECT p.session_id, json_extract(p.data, '$.text') "
+            conn = _search_read_connection(db_path)
+            raw_rows = conn.execute(
+                "SELECT p.session_id, p.data "
                 "FROM (SELECT rowid AS rid FROM part WHERE "
                 + _OPENCODE_TEXT_PART_PREFILTER +
                 " AND data LIKE ? "
@@ -529,25 +596,6 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
                 "JOIN part p ON p.rowid = t.rid",
                 (f"%{term}%",),
             ).fetchall()
-        finally:
-            conn.close()
-    except Exception:
-        rows = None
-    if rows is None:
-        try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-            try:
-                raw_rows = conn.execute(
-                    "SELECT p.session_id, p.data "
-                    "FROM (SELECT rowid AS rid FROM part WHERE "
-                    + _OPENCODE_TEXT_PART_PREFILTER +
-                    " AND data LIKE ? "
-                    "ORDER BY time_created DESC LIMIT 2000) t "
-                    "JOIN part p ON p.rowid = t.rid",
-                    (f"%{term}%",),
-                ).fetchall()
-            finally:
-                conn.close()
         except Exception:
             return {}
         rows = []
@@ -589,8 +637,24 @@ def _get_search_executor() -> ThreadPoolExecutor:
     return _SEARCH_EXECUTOR
 
 
-def _search_body_hits(term: str, enabled_agents: Set[str], active_agy_index) -> Dict[str, str]:
-    """3 エージェントの本文検索を並行に実行し、旧来の順番でまとめる。"""
+def _sync_and_search_agy(active_agy_index, term: str) -> Dict[str, str]:
+    """agy インデックスの同期と検索を同じワーカーで順に行う（B144）。"""
+    active_agy_index.sync()
+    return active_agy_index.search_term(term, None, False)
+
+
+def _search_body_hits(
+    term: str,
+    enabled_agents: Set[str],
+    active_agy_index,
+    sync_agy: bool = True,
+) -> Dict[str, str]:
+    """3 エージェントの本文検索を並行に実行し、旧来の順番でまとめる。
+
+    B144: agy の同期は以前は並行実行の前に1件だけ直列で走っており、その間
+    hermes/opencode が待たされていた（実測 7.2ms）。同期は agy 検索の直前なら
+    必ず走るので、同じワーカー内で順に実行して並行に隠す。検索結果は変わらない。
+    """
     executor = _get_search_executor()
     futures = []
     if "hermes" in enabled_agents:
@@ -598,7 +662,10 @@ def _search_body_hits(term: str, enabled_agents: Set[str], active_agy_index) -> 
     if "opencode" in enabled_agents:
         futures.append(executor.submit(search_opencode_term, term))
     if active_agy_index is not None:
-        futures.append(executor.submit(active_agy_index.search_term, term, None, False))
+        if sync_agy:
+            futures.append(executor.submit(_sync_and_search_agy, active_agy_index, term))
+        else:
+            futures.append(executor.submit(active_agy_index.search_term, term, None, False))
     body_hits: Dict[str, str] = {}
     for fut in futures:
         body_hits.update(fut.result())
@@ -627,22 +694,21 @@ def search_thread_matches(
         labels_str = " ".join(t.labels or [])
         meta_norm[t.id] = normalize_text(f"{t.title} {t.custom_title or ''} {t.note or ''} {labels_str} {t.snippet} {t.workspace} {t.agent}")
 
-    # Sync Agy index once per query
+    # Sync Agy index once per query (B144: 初回タームの本文検索ワーカーで並行に走らせる)
     active_agy_index = None
     if "agy" in enabled_agents:
         active_agy_index = agy_index or get_agy_search_index()
-        active_agy_index.sync()
 
     # Track hits for each term
     matched_ids = None
     best_body_hit = {}
 
-    for term in terms:
+    for index, term in enumerate(terms):
         # Check metadata hits
         meta_hits = {t.id for t in threads if term in meta_norm[t.id]}
 
         # Search body content
-        body_hits = _search_body_hits(term, enabled_agents, active_agy_index)
+        body_hits = _search_body_hits(term, enabled_agents, active_agy_index, sync_agy=(index == 0))
 
         # Combine hits
         term_hits = meta_hits.union(set(body_hits.keys()))
