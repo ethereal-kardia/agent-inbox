@@ -107,6 +107,8 @@
     <string name="run_notification_finished_text">%1$s · %2$s</string>
     <string name="run_notification_failed_title">エージェント失敗</string>
     <string name="run_notification_failed_text">%1$s · %2$s（終了コード %3$d）</string>
+    <string name="run_notification_interrupted_title">エージェント停止</string>
+    <string name="run_notification_interrupted_text">%1$s · %2$s（停止）</string>
     <string name="settings_snippet_lines">プレビュー行数</string>
     <string name="settings_section_defaults">新規セッションの既定値</string>
     <string name="settings_default_agent">既定のエージェント</string>

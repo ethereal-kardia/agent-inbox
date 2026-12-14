@@ -108,6 +108,8 @@
     <string name="run_notification_finished_text">%1$s · %2$s</string>
     <string name="run_notification_failed_title">Agent failed</string>
     <string name="run_notification_failed_text">%1$s · %2$s (exit %3$d)</string>
+    <string name="run_notification_interrupted_title">Agent stopped</string>
+    <string name="run_notification_interrupted_text">%1$s · %2$s (stopped)</string>
     <string name="settings_snippet_lines">Preview lines</string>
     <string name="settings_section_defaults">New Session Defaults</string>
     <string name="settings_default_agent">Default Agent</string>

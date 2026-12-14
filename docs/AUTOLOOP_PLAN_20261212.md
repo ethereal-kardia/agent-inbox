@@ -411,6 +411,13 @@
   （実測: 同一スレッド3 run で posts=3 / surviving=01:00:00・failed=true）。
   `latestRunPerThread` で1スレッド=最新1件に落とす。JUnit 9件追加。
 
+- [x] **B112 (android) 停止した run が「失敗」通知になる（継続モードで発見・N1）**:
+  cancel は SIGTERM を送るので終了 run の `exit_code` は -15（TERM 無視 CLI は猶予後 SIGKILL で -9）。
+  通知文面は `ThreadRunStatus.failed()`（exit_code != 0）だけで決めていたため、スマホから停止した直後に
+  「エージェント失敗（終了コード -15）」が届いていた（実測: 隔離bridgeの `/runs?finished_only=true` が
+  exit_code=-15 を返し failed()=true＝失敗文面）。シグナル由来の終了コード（-15/-9/130/137/143）を
+  `notificationKind()` で `INTERRUPTED` として扱い、「エージェント停止」通知にする。JUnit 9件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

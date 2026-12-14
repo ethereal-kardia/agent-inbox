@@ -42,20 +42,34 @@ object RunNotifications {
     fun post(context: Context, run: ThreadRunStatus) {
         if (!canPost(context)) return
         ensureChannel(context)
-        val failed = run.failed()
         val agent = run.agent?.takeIf { it.isNotBlank() } ?: "agent"
+        // 停止（cancel / サービス停止）を「失敗」と表示しない。cancel は exit_code=-15 を
+        // 返すため、従来の failed() 判定では停止直後に「エージェント失敗」が届いていた。
+        val kind = notificationKind(run)
         val title = context.getString(
-            if (failed) R.string.run_notification_failed_title else R.string.run_notification_finished_title
+            when (kind) {
+                RunNotificationKind.FAILED -> R.string.run_notification_failed_title
+                RunNotificationKind.INTERRUPTED -> R.string.run_notification_interrupted_title
+                RunNotificationKind.FINISHED -> R.string.run_notification_finished_title
+            }
         )
-        val text = if (failed) {
-            context.getString(
+        val text = when (kind) {
+            RunNotificationKind.FAILED -> context.getString(
                 R.string.run_notification_failed_text,
                 agent,
                 run.threadId,
                 run.exitCode ?: -1
             )
-        } else {
-            context.getString(R.string.run_notification_finished_text, agent, run.threadId)
+            RunNotificationKind.INTERRUPTED -> context.getString(
+                R.string.run_notification_interrupted_text,
+                agent,
+                run.threadId
+            )
+            RunNotificationKind.FINISHED -> context.getString(
+                R.string.run_notification_finished_text,
+                agent,
+                run.threadId
+            )
         }
         val openThread = Intent(context, MainActivity::class.java).apply {
             putExtra("thread_id", run.threadId)
