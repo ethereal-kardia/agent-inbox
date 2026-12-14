@@ -87,8 +87,9 @@ def test_repeated_hermes_search_opens_only_one_connection(tmp_path, monkeypatch)
         assert "hermes:s1" in si.search_hermes_term("alpha", db_path)
         assert "hermes:s1" in si.search_hermes_term("alpha", db_path)
 
-    # 検索を 10 回呼んでも connect は 1 回（旧実装は毎回 connect して close していた）
-    assert rec.connects == 1
+    # 検索を 10 回呼んでも追加の connect はしない（B147 の DB 変化トークン用に
+    # ファイルごと1本 + 検索用1本の計2本。旧実装は毎回 connect して close していた）
+    assert rec.connects == 2
     # mmap は接続生成時に 1 回だけ設定する
     assert sum(1 for s in rec.statements if "mmap_size" in s) == 1
 
@@ -109,7 +110,8 @@ def test_connection_rebuilt_when_db_file_is_replaced(tmp_path, monkeypatch):
     result = si.search_hermes_term("needle", db_a)
     assert "hermes:new" in result
     assert "hermes:old" not in result  # 古い inode を読み続けない
-    assert rec.connects == 2
+    # 差し替え前後で 検索接続 + 変化トークン接続 の計4本（inode 変化で両方張り直す）
+    assert rec.connects == 4
 
 
 def _make_brain(brain_dir, conv_id, text):

@@ -5,6 +5,7 @@ import sqlite3
 import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, List, Dict, Tuple, Set
 from .models import ThreadSummary
@@ -181,8 +182,103 @@ def _search_read_connection(db_path: str) -> sqlite3.Connection:
     cached[db_path] = (key, conn)
     return conn
 
+# B147: 同じ検索語の本文ヒット結果を DB の変化トークン付きで再利用する。
+# 実DBコピー実測(p50): hermes 2文字 LIKE th 30.8ms / 設定 39.6ms（messages 全表走査）、
+# hermes trigram the 16.8ms、opencode th 15.6ms。アプリは同じ q で20秒毎に一覧を
+# 取り直すので、DB が1バイトも変わっていなければ結果も同一（同値）。
+# 同一性の担保: PRAGMA data_version は他接続のコミットで増える（WAL / rollback
+# journal とも実測）。専用の読み取り接続で毎回読み、(dev,ino,size,mtime_ns,dv) を
+# トークンにする。計算中に DB が変わったらキャッシュせず今回の結果だけ返す。
+_VERSION_CONNS: Dict[str, tuple] = {}
+_VERSION_CONNS_MAX = 16
+_VERSION_LOCK = threading.Lock()
+_HITS_CACHE: "OrderedDict[tuple, tuple[int, Dict[str, str]]]" = OrderedDict()
+_HITS_CACHE_CHARS = 0
+_HITS_CACHE_LOCK = threading.Lock()
+_HITS_CACHE_MAX_CHARS = 4_000_000
+_HITS_CACHE_MAX_ENTRIES = 64
+
+
+def _db_change_token(db_path: str):
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    ident = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    with _VERSION_LOCK:
+        entry = _VERSION_CONNS.get(db_path)
+        if entry is None or entry[0] != ident:
+            if entry is not None:
+                try:
+                    entry[1].close()
+                except Exception:
+                    pass
+            if entry is None and len(_VERSION_CONNS) >= _VERSION_CONNS_MAX:
+                oldest = next(iter(_VERSION_CONNS))
+                try:
+                    _VERSION_CONNS.pop(oldest)[1].close()
+                except Exception:
+                    pass
+            conn = sqlite3.connect(
+                f"file:{db_path}?mode=ro", uri=True, isolation_level=None,
+                check_same_thread=False,
+            )
+            _VERSION_CONNS[db_path] = (ident, conn)
+            entry = (ident, conn)
+        try:
+            dv = entry[1].execute("PRAGMA data_version").fetchone()[0]
+        except Exception:
+            return None
+    return ident + (dv,)
+
+
+def _cached_term_search(source: str, db_path: str, term: str, compute):
+    if not term:
+        return {}
+    token = _db_change_token(db_path)
+    if token is None:
+        return compute()
+    key = (source, db_path, term, token)
+    with _HITS_CACHE_LOCK:
+        hit = _HITS_CACHE.get(key)
+        if hit is not None:
+            _HITS_CACHE.move_to_end(key)
+            return dict(hit[1])
+    result = compute()
+    if _db_change_token(db_path) != token:
+        return result
+    chars = sum(len(k) + len(v) for k, v in result.items())
+    if chars <= _HITS_CACHE_MAX_CHARS:
+        global _HITS_CACHE_CHARS
+        with _HITS_CACHE_LOCK:
+            while _HITS_CACHE and (
+                len(_HITS_CACHE) >= _HITS_CACHE_MAX_ENTRIES
+                or _HITS_CACHE_CHARS + chars > _HITS_CACHE_MAX_CHARS
+            ):
+                _, (old_chars, _) = _HITS_CACHE.popitem(last=False)
+                _HITS_CACHE_CHARS -= old_chars
+            _HITS_CACHE[key] = (chars, dict(result))
+            _HITS_CACHE_CHARS += chars
+    return result
+
+
+def clear_search_hit_cache() -> None:
+    """本文ヒットのキャッシュを捨てる（テスト・DB差し替え用）。"""
+    global _HITS_CACHE_CHARS
+    with _HITS_CACHE_LOCK:
+        _HITS_CACHE.clear()
+        _HITS_CACHE_CHARS = 0
+    with _VERSION_LOCK:
+        for entry in _VERSION_CONNS.values():
+            try:
+                entry[1].close()
+            except Exception:
+                pass
+        _VERSION_CONNS.clear()
+
+
 # Hermes search
-def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
+def _search_hermes_term_uncached(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
     """Search Hermes database for term."""
     if db_path is None:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
@@ -261,6 +357,13 @@ def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, st
     
     except Exception:
         return {}
+
+def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
+    """Search Hermes database for term（B147: DB変化トークン付きキャッシュ）。"""
+    if db_path is None:
+        db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
+    return _cached_term_search("hermes", db_path, term, lambda: _search_hermes_term_uncached(term, db_path))
+
 
 def default_search_db_path() -> str:
     """Get default search DB path."""
@@ -602,7 +705,7 @@ def get_agy_search_index() -> AgySearchIndex:
 _OPENCODE_TEXT_PART_PREFILTER = "(substr(data, 1, 64) LIKE '%\"text\"%')"
 
 
-def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
+def _search_opencode_term_uncached(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
     """OpenCode の part テーブルを LIKE 走査して term を含む発話を拾う。"""
     if db_path is None:
         db_path = os.path.expanduser(
@@ -666,6 +769,15 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
             if key not in results or len(text) > len(results[key]):
                 results[key] = text
     return results
+
+def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
+    """OpenCode の part テーブルを LIKE 走査して term を含む発話を拾う（B147: キャッシュ付き）。"""
+    if db_path is None:
+        db_path = os.path.expanduser(
+            os.environ.get("OPENCODE_DB", "~/.local/share/opencode/opencode.db")
+        )
+    return _cached_term_search("opencode", db_path, term, lambda: _search_opencode_term_uncached(term, db_path))
+
 
 # Thread search function
 class ThreadSearchMatches:
