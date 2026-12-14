@@ -18,18 +18,26 @@ from .state_store import default_state_db_path
 # メッセージ本文 2MB を NFKC するだけで 85ms。
 # 正規化は純関数なので「入力文字列 -> 出力文字列」の辞書でメモ化してよい
 # （内容アドレスなので DB が変わっても古い値は返らない）。メモリは文字数予算で
-# 上限を切る（超過分はキャッシュせず毎回計算するだけ）。
-_NORM_CACHE: Dict[str, str] = {}
+# 上限を切る。1エントリだけで予算を超える入力はキャッシュしない。
+# B150: 以前は予算が埋まった時点で以後一切キャッシュせず、古いエントリも
+# 追い出さなかったため、長時間動いている bridge では「一度埋まったら二度と
+# キャッシュされない」状態になっていた（実DBコピー: 予算8M充填後の `?q=the` は
+# DB変化でヒットキャッシュを失うたびに本文1.7MBをNFKCし直して101ms、
+# キャッシュが効いていればSQL込みで17ms）。LRU（最も使われていない順に追い出す）
+# にして、直近の検索で使った本文の正規化結果を保つ。
+_NORM_CACHE: "OrderedDict[str, str]" = OrderedDict()
 _NORM_CACHE_CHARS = 0
 _NORM_CACHE_MAX_CHARS = 8_000_000
 _NORM_CACHE_MAX_ENTRIES = 20_000
+_NORM_CACHE_LOCK = threading.Lock()
 
 
 def clear_normalize_cache() -> None:
     """メモ化を捨てる（テスト・DB差し替え用）。"""
     global _NORM_CACHE_CHARS
-    _NORM_CACHE.clear()
-    _NORM_CACHE_CHARS = 0
+    with _NORM_CACHE_LOCK:
+        _NORM_CACHE.clear()
+        _NORM_CACHE_CHARS = 0
 
 
 def normalize_text(text: str) -> str:
@@ -37,16 +45,26 @@ def normalize_text(text: str) -> str:
     global _NORM_CACHE_CHARS
     if not text:
         return ""
-    cached = _NORM_CACHE.get(text)
-    if cached is not None:
-        return cached
+    with _NORM_CACHE_LOCK:
+        cached = _NORM_CACHE.get(text)
+        if cached is not None:
+            # 使ったエントリを新しい位置へ（LRU）。検索ワーカーは ThreadPoolExecutor から
+            # 並行に呼ぶので、ヒット後の移動と追い出しが噛み合わないようロック内で行う。
+            _NORM_CACHE.move_to_end(text)
+            return cached
     normalized = unicodedata.normalize("NFKC", text).lower()
-    if (
-        len(_NORM_CACHE) < _NORM_CACHE_MAX_ENTRIES
-        and _NORM_CACHE_CHARS + len(text) <= _NORM_CACHE_MAX_CHARS
-    ):
-        _NORM_CACHE[text] = normalized
-        _NORM_CACHE_CHARS += len(text)
+    size = len(text)
+    if size <= _NORM_CACHE_MAX_CHARS:
+        with _NORM_CACHE_LOCK:
+            if text not in _NORM_CACHE:  # 並行に同じ入力を計算した時の二重計上を防ぐ
+                while _NORM_CACHE and (
+                    len(_NORM_CACHE) >= _NORM_CACHE_MAX_ENTRIES
+                    or _NORM_CACHE_CHARS + size > _NORM_CACHE_MAX_CHARS
+                ):
+                    evicted, _ = _NORM_CACHE.popitem(last=False)
+                    _NORM_CACHE_CHARS -= len(evicted)
+                _NORM_CACHE[text] = normalized
+                _NORM_CACHE_CHARS += size
     return normalized
 
 def parse_query_terms(q: str) -> List[str]:
