@@ -372,6 +372,39 @@ def _load_raw_threads(enabled: set) -> list[ThreadSummary]:
     return raw_threads
 
 
+def _load_thread_flags(enabled: set) -> list[dict]:
+    """件数集計用の軽量一覧（id と状態フラグだけ・ThreadSummary は組み立てない）。
+
+    `GET /api/v1/stats` と `GET /api/v1/labels` は件数しか要らないのに
+    `_load_raw_threads()`（タイトル/スニペット/メッセージ件数のための
+    相関サブクエリ付き全件 SELECT）を回していた。アプリは一覧更新のたびに
+    /threads + /stats + /labels を叩くので、同じ全走査を3回払っていた
+    （実DB 2742スレッドで実測 2026-12-14: /stats p50 325ms / /labels p50 197ms。
+    内訳は hermes 97ms・opencode 52ms・agy 12ms・状態のオーバーレイ 8ms）。
+    各アダプタの `list_thread_flags()` は WHERE だけ同じで、本文を読まない。
+    """
+    flags: list[dict] = []
+    if "hermes" in enabled:
+        flags.extend({**f, "agent": "hermes"} for f in HermesAdapter.list_thread_flags())
+    if "agy" in enabled:
+        flags.extend({**f, "agent": "agy"} for f in AgyAdapter.list_thread_flags())
+    if "opencode" in enabled:
+        flags.extend({**f, "agent": "opencode"} for f in OpenCodeAdapter.list_thread_flags())
+    return flags
+
+
+def _effective_flag(state: Optional[dict], key: str, raw: bool) -> bool:
+    """`apply_state_override()` と同じ優先順位で真偽を解決する。
+
+    state の値が None でないときだけ上書きし、無ければアダプタの生値をそのまま使う。
+    """
+    if state:
+        value = state.get(key)
+        if value is not None:
+            return bool(value)
+    return bool(raw)
+
+
 # Hermes の内部通知（バックグラウンドプロセス完了など）は role=user として保存される。
 # 本物は必ず「[IMPORTANT: …」で始まり、末尾が gateway の footer（…because of it.]）で終わる。
 # 部分一致で判定すると、ユーザーが通知文をコピペ引用しただけの発言まで巻き込む。
@@ -1650,14 +1683,18 @@ def rebuild_search_index(_auth=Depends(authenticate_user)):
 def list_labels(include_archived: bool = False, _auth=Depends(authenticate_user)):
     store = get_state_store()
     enabled = set(get_enabled_agents())
-    raw_threads = _load_raw_threads(enabled)
+    # ラベルは `thread_states` のオーバーレイにしか無いので、ThreadSummary を
+    # 組み立てずに「存在するスレッドの id + archived フラグ」だけを使う（stats と同じ軽量経路）。
     overrides = store.get_all_thread_states()
     counts: dict[str, int] = {}
-    for raw in raw_threads:
-        t = apply_state_override(raw, overrides.get(raw.id))
-        if not include_archived and t.archived:
+    for row in _load_thread_flags(enabled):
+        state = overrides.get(row["id"])
+        if not include_archived and _effective_flag(state, "archived", row["archived"]):
             continue
-        for lbl in t.labels or []:
+        labels = (state or {}).get("labels") or []
+        if not isinstance(labels, list):
+            continue
+        for lbl in labels:
             cleaned = (lbl or "").strip()
             if cleaned:
                 counts[cleaned] = counts.get(cleaned, 0) + 1
@@ -1702,7 +1739,9 @@ def delete_label(label: str, _auth=Depends(authenticate_user)):
 def get_thread_stats(_auth=Depends(authenticate_user)):
     store = get_state_store()
     enabled = set(get_enabled_agents())
-    raw_threads = _load_raw_threads(enabled)
+    # 件数だけが目的なので、ThreadSummary（タイトル/スニペット/メッセージ件数）は
+    # 組み立てない軽量経路を使う。数え方は apply_state_override() と同じ優先順位:
+    # 「state の値が None でなければそれ、無ければアダプタの生値」。
     overrides = store.get_all_thread_states()
 
     total = 0
@@ -1715,24 +1754,26 @@ def get_thread_stats(_auth=Depends(authenticate_user)):
     snoozed = 0
     by_agent: dict[str, int] = {}
 
-    for raw in raw_threads:
-        t = apply_state_override(raw, overrides.get(raw.id))
+    for row in _load_thread_flags(enabled):
+        thread_id = row["id"]
+        state = overrides.get(thread_id)
         total += 1
-        by_agent[t.agent] = by_agent.get(t.agent, 0) + 1
-        if t.archived:
+        by_agent[row["agent"]] = by_agent.get(row["agent"], 0) + 1
+        if _effective_flag(state, "archived", row["archived"]):
             archived += 1
-        else:
-            active += 1
-            if t.unread:
-                unread += 1
-            if t.pinned:
-                pinned += 1
-            if t.starred:
-                starred += 1
-            if t.status == "running":
-                running += 1
-            if _is_snoozed(t.snooze_until):
-                snoozed += 1
+            continue
+        active += 1
+        if _effective_flag(state, "unread", row["unread"]):
+            unread += 1
+        if _effective_flag(state, "pinned", False):
+            pinned += 1
+        if _effective_flag(state, "starred", row["starred"]):
+            starred += 1
+        if row["status"] == "running" or ReplyDispatcher.is_running(thread_id):
+            running += 1
+        snooze_until = state.get("snooze_until") if state else None
+        if _is_snoozed(snooze_until if isinstance(snooze_until, str) else None):
+            snoozed += 1
 
     return ThreadStatsResponse(
         total=total,

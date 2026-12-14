@@ -196,6 +196,63 @@ class HermesAdapter:
         return int(row[0] or 0)
 
     @staticmethod
+    def list_thread_flags() -> List[dict]:
+        """件数集計用の軽量一覧（id と状態フラグだけ・本文やタイトルは読まない）。
+
+        `GET /api/v1/stats` と `GET /api/v1/labels` は件数しか要らないのに
+        `get_threads()` を回していたため、一覧と同じコストを毎回払っていた
+        （実DB 2742スレッドで hermes 97ms / opencode 52ms / 合計 約170ms）。
+        アプリは一覧更新のたびに /threads + /stats + /labels を叩くので、
+        同じ全走査を3回していた（実測 2026-12-14: /stats p50 325ms / /labels 197ms）。
+
+        ここでは `visible_message_count` の COUNT を EXISTS に置き換える
+        （実測 56ms → 4ms。件数が要るのは一覧だけなので、集計では「1件以上ある」で足りる）。
+        返すフラグは `get_threads()` が ThreadSummary に載せる値と同じ意味にする:
+        - archived: bool(sessions.archived)
+        - unread: last_read_at IS NULL かつ本文のあるメッセージが1件以上
+        - starred: bool(sessions.pinned)（hermes の `pinned` フィールドは常に False）
+        - status: 未終了かつ直近120秒に動きがあれば "running"
+        """
+        db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
+        if not os.path.exists(db_path):
+            return []
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                SELECT
+                    s.id, s.archived, s.pinned, s.last_read_at, s.ended_at, s.last_activity_at,
+                    (SELECT 1 FROM messages m
+                     WHERE m.session_id = s.id AND m.active = 1
+                       AND TRIM(COALESCE(m.content, '')) <> ''
+                     LIMIT 1) AS has_visible
+                FROM sessions s
+                WHERE COALESCE(s.hidden, 0) = 0
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+
+        now = time.time()
+        flags: List[dict] = []
+        for row in rows:
+            last_act = row["last_activity_at"]
+            running = (
+                row["ended_at"] is None
+                and last_act is not None
+                and (now - float(last_act)) < 120
+            )
+            flags.append({
+                "id": f"hermes:{row['id']}",
+                "archived": bool(row["archived"]),
+                "unread": row["last_read_at"] is None and row["has_visible"] is not None,
+                "starred": bool(row["pinned"]),
+                "status": "running" if running else "idle",
+            })
+        return flags
+
+    @staticmethod
     def get_thread(session_id: str) -> Optional[ThreadSummary]:
         """1スレッドだけを主キー検索で返す（_find_thread の高速経路）。
 
@@ -403,6 +460,48 @@ class AgyAdapter:
         finally:
             conn.close()
         return int(row[0] or 0)
+
+    @staticmethod
+    def list_thread_flags() -> List[dict]:
+        """件数集計用の軽量一覧（id と status だけ。詳細は HermesAdapter.list_thread_flags 参照）。
+
+        agy は一覧でも unread/starred/archived を常に False にする（状態は
+        `thread_states` のオーバーレイだけが持つ）ので、status の解決だけを行う。
+        """
+        db_path = os.path.expanduser(
+            os.environ.get("AGY_SUMMARIES_DB", "~/.gemini/antigravity-cli/conversation_summaries.db")
+        )
+        if not os.path.exists(db_path):
+            return []
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                SELECT conversation_id, status, not_fully_idle
+                FROM conversation_summaries
+                WHERE COALESCE(parent_conversation_id, '') = ''
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+        flags: List[dict] = []
+        for row in rows:
+            raw_status = (row["status"] or "").upper()
+            if "ERROR" in raw_status:
+                mapped_status = "error"
+            elif raw_status == "CASCADE_RUN_STATUS_RUNNING" or row["not_fully_idle"] == 1:
+                mapped_status = "running"
+            else:
+                mapped_status = "idle"
+            flags.append({
+                "id": f"agy:{row['conversation_id']}",
+                "archived": False,
+                "unread": False,
+                "starred": False,
+                "status": mapped_status,
+            })
+        return flags
 
     @staticmethod
     def get_messages(conversation_id: str) -> List[ThreadMessage]:
@@ -640,6 +739,40 @@ class OpenCodeAdapter:
         finally:
             conn.close()
         return int(row[0] or 0)
+
+    @staticmethod
+    def list_thread_flags() -> List[dict]:
+        """件数集計用の軽量一覧（id だけ。詳細は HermesAdapter.list_thread_flags 参照）。
+
+        opencode は一覧でも status="idle", unread/starred/archived=False 固定
+        （状態は `thread_states` のオーバーレイだけが持つ）ので、id と件数だけで足りる。
+        """
+        db_path = OpenCodeAdapter._db_path()
+        if not os.path.exists(db_path):
+            return []
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id FROM session
+                WHERE parent_id IS NULL AND time_archived IS NULL
+                ORDER BY time_updated DESC
+                LIMIT ?
+                """,
+                (OpenCodeAdapter.MAX_SESSIONS,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "id": f"opencode:{row[0]}",
+                "archived": False,
+                "unread": False,
+                "starred": False,
+                "status": "idle",
+            }
+            for row in rows
+        ]
 
     @staticmethod
     def get_thread(session_id: str) -> Optional[ThreadSummary]:

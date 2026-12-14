@@ -461,6 +461,12 @@
   「active_runs 行が消える」不変条件を猶予つきで待ち、あわせて history がこの pid ちょうど1件・exit_code=-9 を固定。
   修正後 **40回連続 0 fail**／`test_cancel_escalation_spawned.py` 10回連続 0 fail／full pytest **403 passed**。
 
+- [x] **B119 (bridge) 件数系エンドポイントが一覧と同じ全走査を毎回払う（継続モードで発見・性能）**:
+  `/stats` と `/labels` は件数しか要らないのに `_load_raw_threads()` + 全件 `apply_state_override()` を回していた
+  （実DB 2742スレッドで p50 165.3ms / 179.4ms、アプリは1更新で `/threads` と合わせて同じ全走査を3回）。
+  各アダプタに `list_thread_flags()`（`visible_message_count` の COUNT を EXISTS に置換・本文を読まない）を追加し、
+  `/stats` `/labels` を軽量経路へ。**30.3ms / 25.3ms（5.5倍 / 7.1倍）**、値は旧実装と完全一致。pytest 7件追加・410 passed。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
