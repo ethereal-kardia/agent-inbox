@@ -534,9 +534,29 @@ data class ThreadRunStatus(
     /** 直近ログの最終行（空行は除外済み）。 */
     fun latestLine(): String? = tail.lastOrNull { it.isNotBlank() }
 
-    /** 終了済みで失敗（exit_code != 0）か。 */
-    fun failed(): Boolean = !running && exitCode != null && exitCode != 0
+    /**
+     * 終了済みで失敗（exit_code != 0）か。
+     * 停止・中断（シグナル由来）は「失敗」ではないので除外する（B121）。
+     * スマホの停止ボタンは SIGTERM(-15) / SIGKILL(-9) で run を終えるため、
+     * これを含めると停止直後に画面が赤い「失敗」になる。
+     */
+    fun failed(): Boolean =
+        !running && exitCode != null && exitCode != 0 && !isInterruptedExit(exitCode)
 }
+
+/**
+ * 停止・中断で終わった run の終了コード。
+ * - -15 / -9: subprocess が返す -SIGTERM / -SIGKILL（bridge の cancel が送るもの）
+ * - 143 / 137: シェル経由で現れる 128+signal（SIGTERM / SIGKILL）
+ * - 130: Ctrl-C / SIGINT 相当（対話シェルで起動された場合）
+ *
+ * 通知（B112）とスレッド詳細の実行カード（B121）の両方がこの1箇所を参照する。
+ */
+val INTERRUPTED_EXIT_CODES: Set<Int> = setOf(-15, -9, 130, 137, 143)
+
+/** 停止・中断で終わった run か（＝ユーザー操作やサービス停止の結果で、失敗ではない）。 */
+fun isInterruptedExit(exitCode: Int?): Boolean =
+    exitCode != null && exitCode in INTERRUPTED_EXIT_CODES
 
 @Serializable
 @SerialName("ActiveRunsResponse")

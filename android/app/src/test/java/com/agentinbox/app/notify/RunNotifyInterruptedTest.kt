@@ -1,6 +1,8 @@
 package com.agentinbox.app.notify
 
+import com.agentinbox.app.data.INTERRUPTED_EXIT_CODES
 import com.agentinbox.app.data.ThreadRunStatus
+import com.agentinbox.app.data.isInterruptedExit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,8 +31,8 @@ class RunNotifyInterruptedTest {
     @Test
     fun cancelSigtermIsInterruptedNotFailed() {
         val cancelled = run(-15)
-        // failed() は互換のため残る（スレッド詳細の表示で使用）。通知文面はこれを使わない。
-        assertTrue(cancelled.failed())
+        // B121: 実行カードも同じ判定を使うようになったため failed() も停止を失敗扱いしない
+        assertFalse(cancelled.failed())
         assertEquals(RunNotificationKind.INTERRUPTED, notificationKind(cancelled))
     }
 

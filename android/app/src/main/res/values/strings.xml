@@ -356,6 +356,7 @@
     <string name="run_running_elapsed">Running %1$s</string>
     <string name="run_done_elapsed">Done in %1$s</string>
     <string name="run_failed_elapsed">Failed in %1$s</string>
+    <string name="run_stopped_elapsed">Stopped in %1$s</string>
     <string name="run_stop">Stop</string>
     <string name="run_log_title">Run log</string>
     <string name="run_log_empty">No output yet</string>

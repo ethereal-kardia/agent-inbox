@@ -1,6 +1,7 @@
 package com.agentinbox.app.notify
 
 import com.agentinbox.app.data.ThreadRunStatus
+import com.agentinbox.app.data.isInterruptedExit
 import com.agentinbox.app.data.parseIsoMillis
 
 /**
@@ -127,24 +128,13 @@ const val FAST_FOLLOW_UP_SECONDS: Long = 120L
 enum class RunNotificationKind { FINISHED, FAILED, INTERRUPTED }
 
 /**
- * 停止・中断で終わった run の終了コード。
- * - -15 / -9: subprocess が返す -SIGTERM / -SIGKILL（bridge の cancel が送るもの）
- * - 143 / 137: シェル経由で現れる 128+signal（SIGTERM / SIGKILL）
- * - 130: Ctrl-C / SIGINT 相当（対話シェルで起動された場合）
- */
-val INTERRUPTED_EXIT_CODES: Set<Int> = setOf(-15, -9, 130, 137, 143)
-
-/** 停止・中断で終わった run か（＝ユーザー操作やサービス停止の結果で、失敗ではない）。 */
-fun isInterruptedExit(exitCode: Int?): Boolean =
-    exitCode != null && exitCode in INTERRUPTED_EXIT_CODES
-
-/**
  * 終了 run の通知種別。exit_code だけで判定する純関数（通知文面のテスト用）。
  *
  * 従来は `ThreadRunStatus.failed()`（exit_code != 0）だけで「失敗」通知を出していたため、
  * スマホから停止ボタンを押した直後に「エージェント失敗（終了コード -15）」が届いていた
  * （実測: cancel した run の exit_code=-15 → failed()=true）。
  * 実行中（理論上 post されない）と exit_code 無しは完了扱いにする。
+ * 停止判定そのものは data 側の `isInterruptedExit()` に1本化している（実行カードも同じ判定を使う）。
  */
 fun notificationKind(run: ThreadRunStatus): RunNotificationKind {
     val code = run.exitCode

@@ -332,6 +332,7 @@
     <string name="run_running_elapsed">実行中 %1$s</string>
     <string name="run_done_elapsed">完了 %1$s</string>
     <string name="run_failed_elapsed">失敗 %1$s</string>
+    <string name="run_stopped_elapsed">停止 %1$s</string>
     <string name="run_stop">停止</string>
     <string name="run_log_title">実行ログ</string>
     <string name="run_log_empty">まだ出力がありません</string>

@@ -82,6 +82,7 @@ import com.agentinbox.app.data.nextSortOrder
 import com.agentinbox.app.data.LabelStat
 import com.agentinbox.app.data.computeAgentStats
 import com.agentinbox.app.data.computeWorkspaceStats
+import com.agentinbox.app.data.isInterruptedExit
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Unarchive
@@ -1125,7 +1126,10 @@ private fun AgentRunCard(
     var showLog by remember { mutableStateOf(false) }
 
     val running = run?.running ?: fallbackRunning
+    // B121: 停止・中断（cancel の -15/-9 等）を赤い「失敗」で描画しない。
+    // 判定は通知（B112）と同じ `isInterruptedExit()` を使い、単一の基準に揃える。
     val failed = run?.failed() == true
+    val interrupted = run != null && !running && isInterruptedExit(run.exitCode)
     val elapsed = if (run != null) liveElapsedSeconds(run, nowMillis) else 0L
     val elapsedLabel = formatElapsed(elapsed)
     val latest = run?.latestLine()
@@ -1145,6 +1149,7 @@ private fun AgentRunCard(
     val statusText = when {
         running -> stringResource(R.string.run_running_elapsed, elapsedLabel)
         failed -> stringResource(R.string.run_failed_elapsed, elapsedLabel)
+        interrupted -> stringResource(R.string.run_stopped_elapsed, elapsedLabel)
         else -> stringResource(R.string.run_done_elapsed, elapsedLabel)
     }
 

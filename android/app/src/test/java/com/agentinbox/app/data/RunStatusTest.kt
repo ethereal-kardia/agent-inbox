@@ -72,7 +72,9 @@ class RunStatusTest {
         assertFalse(status(running = true, exitCode = null).failed())
         assertFalse(status(running = false, exitCode = 0).failed())
         assertFalse(status(running = false, exitCode = null).failed())
-        assertTrue(status(running = false, exitCode = -15).failed())
+        // 停止は失敗ではない（B112 の通知と同じ扱いを実行カードにも適用した B121）
+        assertFalse(status(running = false, exitCode = -15).failed())
+        assertTrue(status(running = false, exitCode = 1).failed())
     }
 
     @Test
