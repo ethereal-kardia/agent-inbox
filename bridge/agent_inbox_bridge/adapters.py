@@ -3756,6 +3756,25 @@ class RunQueue:
             cls._held[thread_id] = time.time()
 
     @classmethod
+    def hold_if_idle(cls, thread_id: str) -> bool:
+        """キューが空であることを dispatch と同じスレッドロック内で確認し、空なら保留する。
+
+        B154: rewind は従来 `count()` をロック外で見てから `hold_dispatch()` を呼んでいた。
+        pump / dispatch_now は項目を pop（または実行中判定）してから Popen を登録するまで
+        スレッドロックを保持するため、その窓に入った rewind は「キュー空・実行中 proc なし」
+        と誤認し、hold も cancel も効かないまま切り詰めて 200 を返し、直後に始まった run が
+        切り詰め後のセッションへ書き込んでいた（B79/B120 と同じ競合）。
+        同じロックを取ることで in-flight の dispatch が proc を登録し終わるまで待ち、
+        その run を cancel 対象にできる。キューが残っていれば保留は立てず False。
+        """
+        lock = cls._thread_lock(thread_id)
+        with lock:
+            if cls.count(thread_id) > 0:
+                return False
+            cls.hold_dispatch(thread_id)
+            return True
+
+    @classmethod
     def release_dispatch(cls, thread_id: str) -> None:
         with cls._lock:
             cls._held.pop(thread_id, None)

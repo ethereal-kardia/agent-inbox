@@ -1739,7 +1739,15 @@ def rewind_thread(
     # 「積まれていた次の指示」にすり替わる。実測（修正前）: キュー1件で rewind が
     # 200 を 2.11 秒後に返し、走ったキュー項目のターンごと削除された（長い run なら
     # 8秒待たされた末に "still running" という誤った理由の 409）。キューは触らない。
-    if RunQueue.count(thread_id) > 0:
+    # B120: ここから先（cancel → 実終了待ち → 切り詰め）の間は、このスレッドの
+    # 新規 dispatch を保留する。従来は count チェックが一発だけだったため、
+    # 待ちの窓に積まれた項目を reaper が自動 dispatch し、その run のターンごと
+    # 切り詰めていた（実測: 待ち中に積んだ1件が走り、rewind が 200 removed_count=3）。
+    # /reply も同じ窓で spawn し得るので、dispatch_now 側も hold 中は 409 にする。
+    # B154: 残件チェックと hold は dispatch と同じスレッドロック内で原子に行う
+    # （ロック外で見ると pop 済み・spawn 中の dispatch を「キュー空・proc なし」と
+    # 誤認し、切り詰め後にその run が書き込む）。
+    if not RunQueue.hold_if_idle(thread_id):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -1747,12 +1755,6 @@ def rewind_thread(
                 "cancel the queued items first"
             ),
         )
-    # B120: ここから先（cancel → 実終了待ち → 切り詰め）の間は、このスレッドの
-    # 新規 dispatch を保留する。従来は上の count チェックが一発だけだったため、
-    # 待ちの窓に積まれた項目を reaper が自動 dispatch し、その run のターンごと
-    # 切り詰めていた（実測: 待ち中に積んだ1件が走り、rewind が 200 removed_count=3）。
-    # /reply も同じ窓で spawn し得るので、dispatch_now 側も hold 中は 409 にする。
-    RunQueue.hold_dispatch(thread_id)
     try:
         ReplyDispatcher.cancel(summary)
         # B79: cancel は「シグナルを送るだけ」なので（B71）、直後にセッションDBを切り詰めると
