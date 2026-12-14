@@ -69,6 +69,13 @@ while :; do
     log "バックログ空 → 継続モードで cycle $cycle 開始"
   fi
 
+  # 明示の優先項目: .autoloop/item.md があればそれだけを回す（速度改善モード等）
+  if [ -s "$LOOP/item.md" ]; then
+    next_item="$(cat "$LOOP/item.md")"
+    next_id=""
+    log "item.md を優先: $(echo "$next_item" | tr '\n' ' ' | cut -c1-90)"
+  fi
+
   cat > "$LOOP/prompt.md" <<EOF
 これは Agent Inbox の12時間自律開発ループ、サイクル ${cycle} だ。作業ディレクトリは ${REPO}。
 
