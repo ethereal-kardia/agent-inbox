@@ -67,6 +67,72 @@ def normalize_text(text: str) -> str:
                 _NORM_CACHE_CHARS += size
     return normalized
 
+# B151: 検索一覧 (`GET /threads?q=`) の後処理にある2つの純関数を内容キーで使い回す。
+# 実DBコピー実測 (2782スレッド・in-process p50): `list_threads(q="the")` 12.0ms の内訳は
+#   メタ正規化 2.1ms (全スレッド分の合成文字列を作って normalize_text に渡し直す)
+#   スニペット抽出 1.9ms (ページ150件の本文 約156KB を毎回 split/join で空白畳み込み)
+#   agy 同期 3.0ms / apply_state_override 2.1ms など。
+# 両方とも入力が同じなら出力は同じ（純関数）なので、合成済みのメタ文字列と
+# 抽出済みスニペットを入力キー付きで保持する。アプリは同じ q を20秒毎に取り直すため、
+# 2回目以降はこの2つが丸ごと省ける。値はキャッシュの有無で常に同じ計算結果。
+#
+# - メタ正規化: キーは normalize の入力になる全フィールドのタプル
+#   (title/custom_title/note/labels/snippet/workspace/agent)。str のハッシュは
+#   オブジェクトにキャッシュされるので、同じ ThreadSummary のフィールドを並べた
+#   タプルの照合は合成文字列を毎回作り直してハッシュするより安い（実測 2.21 → 0.59ms）。
+# - スニペット: キーは (本文, terms, radius_before, radius_after)。
+# - 読み出しはロックなし (CPython の dict.get は単発では原子的)、挿入だけロックする。
+#   上限を超えたら丸ごと捨てる（LRU の移動コストをホットパスに載せない）。値は純関数の
+#   結果なので捨てても正しさは変わらない。
+_META_NORM_CACHE: Dict[tuple, str] = {}
+_META_NORM_CACHE_LOCK = threading.Lock()
+_META_NORM_CACHE_MAX_ENTRIES = 20_000
+
+_SNIPPET_CACHE: Dict[tuple, str] = {}
+_SNIPPET_CACHE_CHARS = 0
+_SNIPPET_CACHE_LOCK = threading.Lock()
+_SNIPPET_CACHE_MAX_CHARS = 8_000_000
+_SNIPPET_CACHE_MAX_ENTRIES = 20_000
+
+
+def clear_search_presentation_cache() -> None:
+    """B151 のメタ正規化・スニペットのキャッシュを捨てる（テスト・DB差し替え用）。"""
+    global _SNIPPET_CACHE_CHARS
+    with _META_NORM_CACHE_LOCK:
+        _META_NORM_CACHE.clear()
+    with _SNIPPET_CACHE_LOCK:
+        _SNIPPET_CACHE.clear()
+        _SNIPPET_CACHE_CHARS = 0
+
+
+def normalized_thread_meta(thread: ThreadSummary) -> str:
+    """メタ検索用の正規化文字列（検索ヒット判定の入力）を返す（B151 キャッシュ付き）。"""
+    labels = thread.labels or []
+    key = (
+        thread.id,
+        thread.title,
+        thread.custom_title,
+        thread.note,
+        tuple(labels),
+        thread.snippet,
+        thread.workspace,
+        thread.agent,
+    )
+    cached = _META_NORM_CACHE.get(key)
+    if cached is not None:
+        return cached
+    labels_str = " ".join(labels)
+    value = normalize_text(
+        f"{thread.title} {thread.custom_title or ''} {thread.note or ''} "
+        f"{labels_str} {thread.snippet} {thread.workspace} {thread.agent}"
+    )
+    with _META_NORM_CACHE_LOCK:
+        if len(_META_NORM_CACHE) >= _META_NORM_CACHE_MAX_ENTRIES:
+            _META_NORM_CACHE.clear()
+        _META_NORM_CACHE[key] = value
+    return value
+
+
 def parse_query_terms(q: str) -> List[str]:
     """Parse query terms from text, removing duplicates while preserving order."""
     normalized = normalize_text(q)
@@ -81,6 +147,29 @@ def parse_query_terms(q: str) -> List[str]:
     return result
 
 def extract_snippet(text: str, terms: List[str], radius_before: int = 30, radius_after: int = 55) -> str:
+    """Extract snippet from text around matching terms（B151: 内容キーのキャッシュ付き）。"""
+    global _SNIPPET_CACHE_CHARS
+    key = (text, tuple(terms), radius_before, radius_after)
+    cached = _SNIPPET_CACHE.get(key)
+    if cached is not None:
+        return cached
+    result = _extract_snippet_uncached(text, terms, radius_before, radius_after)
+    size = len(text or "") + len(result)
+    if size <= _SNIPPET_CACHE_MAX_CHARS:
+        with _SNIPPET_CACHE_LOCK:
+            if key not in _SNIPPET_CACHE:
+                if (
+                    len(_SNIPPET_CACHE) >= _SNIPPET_CACHE_MAX_ENTRIES
+                    or _SNIPPET_CACHE_CHARS + size > _SNIPPET_CACHE_MAX_CHARS
+                ):
+                    _SNIPPET_CACHE.clear()
+                    _SNIPPET_CACHE_CHARS = 0
+                _SNIPPET_CACHE[key] = result
+                _SNIPPET_CACHE_CHARS += size
+    return result
+
+
+def _extract_snippet_uncached(text: str, terms: List[str], radius_before: int = 30, radius_after: int = 55) -> str:
     """Extract snippet from text around matching terms."""
     # B146: 空白の畳み込みは re.sub(r"\s+", " ", text).strip() と完全同値だが、
     # str.split() は C 実装で空白集合も \s と全コードポイント一致（検証済み）。
@@ -879,11 +968,8 @@ def search_thread_matches(
     if not terms:
         return ThreadSearchMatches([], None, {})
 
-    # Normalize metadata
-    meta_norm = {}
-    for t in threads:
-        labels_str = " ".join(t.labels or [])
-        meta_norm[t.id] = normalize_text(f"{t.title} {t.custom_title or ''} {t.note or ''} {labels_str} {t.snippet} {t.workspace} {t.agent}")
+    # Normalize metadata (B151: content-keyed cache; see normalized_thread_meta)
+    meta_norm = {t.id: normalized_thread_meta(t) for t in threads}
 
     # Sync Agy index once per query (B144: 初回タームの本文検索ワーカーで並行に走らせる)
     active_agy_index = None
