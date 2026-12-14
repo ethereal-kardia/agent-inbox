@@ -199,7 +199,9 @@ def clear_row_cache() -> None:
 _THREAD_CACHE_LOCK = threading.Lock()
 # key -> (summaries, refresh)
 _THREAD_CACHE: Dict[Tuple[object, ...], Tuple[list, Optional[Callable[[list], list]]]] = {}
-_THREAD_CACHE_MAX_ENTRIES = 8
+# B132: ページ組み立て用の `get_threads(ids=...)` も同じキャッシュに載せる。ids ごとに
+# 1エントリ増える（アプリの limit=50/150 程度で数エントリ）ので上限を広げる。
+_THREAD_CACHE_MAX_ENTRIES = 24
 _THREAD_CACHE_MAX_ITEMS = 6000
 
 
@@ -386,6 +388,15 @@ class HermesAdapter:
             # （検索 `?q=` 等の全列挙経路が毎回 1356 件ぶんの変換を払っていた）。
             return _cached_thread_summaries(
                 ("hermes:threads",),
+                db_path,
+                lambda: _build_hermes_threads(rows),
+            )
+        if ids is not None:
+            # B132: ページ組み立て（`_load_page_threads`）は `get_threads(ids=...)` で
+            # 上位150件ぶんの ThreadSummary を毎回作り直していた。DB 版が同じ間は
+            # 組み立て済みモデルを使い回す（全件列挙 B130 と同じ仕組み・同じ refresh）。
+            return _cached_thread_summaries(
+                ("hermes:threads:ids", tuple(str(i) for i in ids)),
                 db_path,
                 lambda: _build_hermes_threads(rows),
             )
@@ -643,6 +654,13 @@ class AgyAdapter:
                 ("agy:threads",),
                 db_path,
                 lambda: (AgyAdapter._get_threads_uncached(db_path, None, None), None),
+            )
+        if ids is not None:
+            # B132: ページ組み立て用の ids 検索も DB 版が同じ間はモデルを使い回す。
+            return _cached_thread_summaries(
+                ("agy:threads:ids", tuple(str(i) for i in ids)),
+                db_path,
+                lambda: (AgyAdapter._get_threads_uncached(db_path, None, ids), None),
             )
         return AgyAdapter._get_threads_uncached(db_path, limit, ids)
 
@@ -1030,6 +1048,14 @@ class OpenCodeAdapter:
                 ("opencode:threads",),
                 db_path,
                 lambda: (OpenCodeAdapter._get_threads_uncached(db_path, None, None), None),
+            )
+        if ids is not None:
+            # B132: ページ組み立て用の ids 検索も DB 版が同じ間はモデルを使い回す
+            # （`part` の ROW_NUMBER + JSON 集計 SQL と JSON パースを毎回払っていた）。
+            return _cached_thread_summaries(
+                ("opencode:threads:ids", tuple(str(i) for i in ids)),
+                db_path,
+                lambda: (OpenCodeAdapter._get_threads_uncached(db_path, None, ids), None),
             )
         return OpenCodeAdapter._get_threads_uncached(db_path, limit, ids)
 
