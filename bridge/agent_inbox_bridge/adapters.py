@@ -2202,9 +2202,20 @@ class ReplyDispatcher:
 
         def _watch():
             try:
-                while _pid_alive(pid):
+                while True:
+                    with cls._lock:
+                        # B158: cancel が「別人の pid」と判定して adopted 行を捨てた時は
+                        # watcher 登録も外す。登録が消えたら、この pid の終了をこの run の
+                        # 完了として記録せず静かに終了する（無関係な pid が後日終了した
+                        # タイミングで偽の完了通知 N1 が出るのを防ぐ）。
+                        if cls._adopted_watchers.get(thread_id) != pid:
+                            return
+                    if not _pid_alive(pid):
+                        break
                     time.sleep(1.0)
                 with cls._lock:
+                    if cls._adopted_watchers.get(thread_id) != pid:
+                        return
                     if cls._adopted.get(thread_id) == pid:
                         cls._adopted.pop(thread_id, None)
                 try:
@@ -2574,6 +2585,12 @@ class ReplyDispatcher:
                 with cls._lock:
                     if cls._adopted.get(thread.id) == adopted:
                         cls._adopted.pop(thread.id, None)
+                    # B158: この pid は「別プロセス」として捨てた。対応する watcher 登録も
+                    # 外しておかないと、pid が後日終了した時に record_adopted_exit() が
+                    # 走り、agent="" の偽の完了 run が履歴/通知(N1)に載ってしまう。
+                    if cls._adopted_watchers.get(thread.id) == adopted:
+                        cls._adopted_watchers.pop(thread.id, None)
+                        cls._adopted_on_exit.pop(thread.id, None)
                     cls._clear_cancelling(thread.id, adopted)
                 if cls._store is not None:
                     try:
