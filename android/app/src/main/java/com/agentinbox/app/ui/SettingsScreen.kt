@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -55,7 +57,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.agentinbox.app.BuildConfig
 import com.agentinbox.app.R
 import com.agentinbox.app.data.ReplyShortcut
@@ -71,6 +77,20 @@ private fun TextSizeSettingRow(
 ) {
     // ドラッグ中はDataStoreに書かず、指を離した時だけ通知する。
     var localPercent by remember(scale) { mutableFloatStateOf(scale * 100f) }
+    var manualText by remember(scale) { mutableStateOf((scale * 100f).roundToInt().toString()) }
+
+    val applyPercent: (Float) -> Unit = { raw ->
+        val clamped = clampConversationFontScale(raw / 100f)
+        localPercent = clamped * 100f
+        manualText = (clamped * 100f).roundToInt().toString()
+        onScaleChange(clamped)
+    }
+
+    fun applyManual() {
+        val parsed = manualText.toIntOrNull() ?: return
+        if (parsed > 0) applyPercent(parsed.toFloat())
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -88,24 +108,61 @@ private fun TextSizeSettingRow(
             )
             TextButton(
                 onClick = {
-                    localPercent = DEFAULT_CONVERSATION_FONT_SCALE * 100f
-                    onScaleChange(DEFAULT_CONVERSATION_FONT_SCALE)
+                    applyPercent(DEFAULT_CONVERSATION_FONT_SCALE * 100f)
                 }
             ) {
                 Text(stringResource(R.string.reset_title))
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(50, 100, 200).forEach { pct ->
+                FilterChip(
+                    selected = abs(localPercent - pct) < 0.5f,
+                    onClick = { applyPercent(pct.toFloat()) },
+                    label = { Text("$pct%") }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = manualText,
+                onValueChange = { input ->
+                    manualText = input.filter { it.isDigit() }.take(3)
+                },
+                label = { Text(stringResource(R.string.text_size_manual_hint)) },
+                suffix = { Text("%") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { applyManual() }),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(onClick = { applyManual() }) {
+                Text(stringResource(R.string.text_size_apply))
+            }
+        }
         Slider(
             value = localPercent,
-            onValueChange = { localPercent = it },
+            onValueChange = {
+                localPercent = it
+                manualText = it.roundToInt().toString()
+            },
             onValueChangeFinished = {
-                onScaleChange(kotlin.math.round(localPercent) / 100f)
+                onScaleChange(roundToIntPercent(localPercent) / 100f)
             },
             valueRange = MIN_CONVERSATION_FONT_SCALE * 100f..MAX_CONVERSATION_FONT_SCALE * 100f,
             modifier = Modifier.fillMaxWidth()
         )
     }
 }
+
+private fun roundToIntPercent(percent: Float): Float = percent.roundToInt().toFloat()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

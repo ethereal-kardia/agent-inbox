@@ -116,6 +116,8 @@
     <string name="settings_text_size_hint">トレイ側・会話側の文字サイズ（10%〜300%）。2本指ピンチでも変更できる。</string>
     <string name="settings_inbox_list_text_size">トレイ側の文字サイズ</string>
     <string name="settings_conversation_text_size">会話側の文字サイズ</string>
+    <string name="text_size_manual_hint">数値で指定</string>
+    <string name="text_size_apply">適用</string>
     <string name="settings_section_defaults">新規セッションの既定値</string>
     <string name="settings_default_agent">既定のエージェント</string>
     <string name="settings_default_workspace">既定のワークスペース</string>
