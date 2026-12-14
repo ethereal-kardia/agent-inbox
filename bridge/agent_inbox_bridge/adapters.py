@@ -3396,7 +3396,15 @@ class ReplyDispatcher:
         if exited_at is None:
             return False
         lo = float(rec["started_at"]) - 5.0
-        hi = float(exited_at) + 1.0
+        # B157: 窓の上限は「終了時刻まで」。以前は +1.0 秒の余裕を取っていたが、
+        # 失敗した作成が終了した直後（1秒未満）に次の作成が成功すると、その新規スレッドの
+        # updated_at が失敗 rec の窓に収まってしまい、失敗 rec が母数から外れなくなっていた。
+        # すると bind_created_runs は「rec 2 / 新規スレッド 1」で束縛を見送り、
+        # (1) 成功した作成 run が未追跡になる（/runs 非表示・/reply が二重 spawn・完了通知が落ちる）
+        # (2) 失敗作成の pending readonly/standard がその新規スレッドへ吸い取られる（N3）
+        # という複合障害が猶予(30s)の間続いていた。セッション行はプロセス終了前に書かれる
+        # ので、上限を exited_at にすれば自分のスレッドだけを数えられる。
+        hi = float(exited_at)
         for thread in cands:
             ts = parse_epoch(thread.updated_at)
             if lo <= ts <= hi:
