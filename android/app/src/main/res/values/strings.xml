@@ -241,6 +241,7 @@
     <string name="in_chat_search_prev">Previous match</string>
     <string name="in_chat_search_next">Next match</string>
     <string name="in_chat_search_close">Close search</string>
+    <string name="conversation_zoom_indicator">Text %1$s</string>
     <string name="pin_thread">Pin thread</string>
     <string name="unpin_thread">Unpin thread</string>
     <string name="rename_thread">Rename thread</string>

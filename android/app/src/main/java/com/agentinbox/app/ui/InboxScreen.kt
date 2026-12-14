@@ -10,6 +10,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -121,8 +124,10 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.derivedStateOf
@@ -137,6 +142,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -153,6 +159,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.agentinbox.app.R
 import com.agentinbox.app.data.AuthConfig
@@ -228,7 +235,8 @@ fun InboxScreen(
     onBrowseWorkspaces: (String?) -> Unit,
     onUpsertWorkspace: (path: String, alias: String, pinned: Boolean, markUsed: Boolean) -> Unit,
     onToggleWorkspacePin: (String) -> Unit,
-    onRemoveWorkspace: (String) -> Unit
+    onRemoveWorkspace: (String) -> Unit,
+    onConversationFontScaleChange: (Float) -> Unit = {}
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -507,6 +515,8 @@ fun InboxScreen(
                                 onNewSession = onOpenNewSession,
                                 shortcuts = state.settings.shortcuts,
                                 shortcutsPerRow = state.settings.shortcutsPerRow,
+                                conversationFontScale = state.settings.conversationFontScale,
+                                onConversationFontScaleChange = onConversationFontScaleChange,
                                 pendingAttachments = state.pendingAttachmentsFor(state.selectedDetail?.id),
                                 isUploadingAttachment = state.isUploadingAttachment,
                                 onUpdateShortcuts = onUpdateShortcuts,
@@ -603,6 +613,8 @@ fun InboxScreen(
                             onNewSession = onOpenNewSession,
                             shortcuts = state.settings.shortcuts,
                             shortcutsPerRow = state.settings.shortcutsPerRow,
+                            conversationFontScale = state.settings.conversationFontScale,
+                            onConversationFontScaleChange = onConversationFontScaleChange,
                             pendingAttachments = state.pendingAttachmentsFor(state.selectedDetail?.id),
                             isUploadingAttachment = state.isUploadingAttachment,
                             onUpdateShortcuts = onUpdateShortcuts,
@@ -1327,6 +1339,8 @@ private fun ThreadDetailPane(
     onNewSession: () -> Unit,
     shortcuts: List<ReplyShortcut>,
     shortcutsPerRow: Int,
+    conversationFontScale: Float = 1f,
+    onConversationFontScaleChange: (Float) -> Unit = {},
     pendingAttachments: List<UploadResponse>,
     isUploadingAttachment: Boolean,
     onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
@@ -1499,6 +1513,12 @@ private fun ThreadDetailPane(
     val currentMatchedMessageIndex = matchedIndices.getOrNull(safeMatchPos)
     val matchedIndexSet = remember(matchedIndices) { matchedIndices.toSet() }
 
+    // 会話本文の文字倍率。ピンチ中は即時反映し、確定時に DataStore へ保存する。
+    var conversationZoom by remember { mutableFloatStateOf(conversationFontScale) }
+    LaunchedEffect(conversationFontScale) {
+        conversationZoom = conversationFontScale
+    }
+
     Column(modifier = modifier) {
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1517,6 +1537,23 @@ private fun ThreadDetailPane(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (conversationZoom != DEFAULT_CONVERSATION_FONT_SCALE) {
+                            Text(
+                                text = stringResource(
+                                    R.string.conversation_zoom_indicator,
+                                    conversationZoomPercentText(conversationZoom)
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        conversationZoom = DEFAULT_CONVERSATION_FONT_SCALE
+                                        onConversationFontScaleChange(DEFAULT_CONVERSATION_FONT_SCALE)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
@@ -1743,7 +1780,41 @@ private fun ThreadDetailPane(
             )
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    // 2本指ピンチのときだけズームを消費し、1本指スクロールは LazyColumn に通す。
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var gestureScale = conversationZoom
+                        var zoomed = false
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                if (zoomChange != 1f) {
+                                    gestureScale = applyConversationZoomStep(gestureScale, zoomChange)
+                                    conversationZoom = gestureScale
+                                    zoomed = true
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                        if (zoomed) {
+                            onConversationFontScaleChange(gestureScale)
+                        }
+                    }
+                }
+        ) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = density.density,
+                    fontScale = density.fontScale * conversationZoom
+                )
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -1784,6 +1855,7 @@ private fun ThreadDetailPane(
                         )
                     }
                 }
+            }
             }
             ScrollToBottomFab(
                 visible = totalItems > 0 && !isAtBottom,

@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,6 +17,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import com.agentinbox.app.ui.clampConversationFontScale
 
 val Context.agentInboxDataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_inbox_prefs")
 
@@ -32,7 +34,8 @@ data class AppSettings(
     val shortcuts: List<ReplyShortcut> = defaultReplyShortcuts(),
     val shortcutsPerRow: Int = 6,
     val savedWorkspaces: List<SavedWorkspace> = emptyList(),
-    val notifyOnRunFinished: Boolean = true
+    val notifyOnRunFinished: Boolean = true,
+    val conversationFontScale: Float = 1f
 )
 
 /** 通知ワーカーの前回観測状態（実行中スレッドと、通知済み終了時刻）。 */
@@ -55,6 +58,7 @@ class AppStore(private val context: Context) {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_SHOW_THREAD_AVATARS = booleanPreferencesKey("show_thread_avatars")
         private val KEY_SNIPPET_MAX_LINES = intPreferencesKey("snippet_max_lines")
+        private val KEY_CONVERSATION_FONT_SCALE = floatPreferencesKey("conversation_font_scale")
         private val KEY_DEFAULT_AGENT = stringPreferencesKey("default_agent")
         private val KEY_DEFAULT_WORKSPACE = stringPreferencesKey("default_workspace")
         private val KEY_REPLY_SHORTCUTS = stringPreferencesKey("reply_shortcuts_json")
@@ -104,6 +108,9 @@ class AppStore(private val context: Context) {
         }.getOrDefault(ThemeMode.SYSTEM)
         val showAvatars = prefs[KEY_SHOW_THREAD_AVATARS] ?: true
         val snippetLines = (prefs[KEY_SNIPPET_MAX_LINES] ?: 2).coerceIn(1, 3)
+        val conversationFontScale = clampConversationFontScale(
+            prefs[KEY_CONVERSATION_FONT_SCALE] ?: 1f
+        )
         val agent = normalizeAgentName(prefs[KEY_DEFAULT_AGENT])
         val workspace = prefs[KEY_DEFAULT_WORKSPACE].orEmpty()
         val shortcutsRaw = prefs[KEY_REPLY_SHORTCUTS]
@@ -133,7 +140,8 @@ class AppStore(private val context: Context) {
             shortcuts = shortcuts,
             shortcutsPerRow = perRow,
             savedWorkspaces = savedWorkspaces,
-            notifyOnRunFinished = notifyOnRunFinished
+            notifyOnRunFinished = notifyOnRunFinished,
+            conversationFontScale = conversationFontScale
         )
     }
 
@@ -225,6 +233,12 @@ class AppStore(private val context: Context) {
     suspend fun saveSnippetMaxLines(lines: Int) {
         dataStore.edit { prefs ->
             prefs[KEY_SNIPPET_MAX_LINES] = lines.coerceIn(1, 3)
+        }
+    }
+
+    suspend fun saveConversationFontScale(scale: Float) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CONVERSATION_FONT_SCALE] = clampConversationFontScale(scale)
         }
     }
 

@@ -198,6 +198,7 @@
     <string name="in_chat_search_prev">前の該当箇所</string>
     <string name="in_chat_search_next">次の該当箇所</string>
     <string name="in_chat_search_close">検索を閉じる</string>
+    <string name="conversation_zoom_indicator">文字 %1$s</string>
     <string name="pin_thread">ピン留め</string>
     <string name="unpin_thread">ピン留め解除</string>
     <string name="rename_thread">タイトルを変更</string>

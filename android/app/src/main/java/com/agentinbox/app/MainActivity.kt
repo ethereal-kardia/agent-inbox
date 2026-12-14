@@ -255,7 +255,8 @@ class MainActivity : ComponentActivity() {
                                 viewModel.upsertSavedWorkspace(path, alias, pinned, markUsed)
                             },
                             onToggleWorkspacePin = { viewModel.toggleWorkspacePin(it) },
-                            onRemoveWorkspace = { viewModel.removeSavedWorkspace(it) }
+                            onRemoveWorkspace = { viewModel.removeSavedWorkspace(it) },
+                            onConversationFontScaleChange = { viewModel.updateConversationFontScale(it) }
                         )
                     }
                 }
