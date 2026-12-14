@@ -845,6 +845,12 @@ class ReplyDispatcher:
     _adopted_watchers: Dict[str, int] = {}
     # B74: watcher は1本だが、あとから渡された on_exit（キューの続行）を取りこぼさないための控え
     _adopted_on_exit: Dict[str, Callable[[], None]] = {}
+    # B102: adopted run の終了記録には観測者が2つある（is_running と watcher）。
+    # 冪等キーを `_last_runs` だけにすると、両者の間（最大1秒）に同じスレッドで
+    # 次の run が終わって `_last_runs` が置き換わった時に同じ run をもう一度記録し、
+    # 履歴が2行になって完了通知(N1)が二重に出る。記録済み (thread_id, pid) を持つ。
+    _adopted_exit_recorded: Dict[Tuple[str, int], float] = {}
+    ADOPTED_EXIT_RECORD_TTL = 3600.0
     # B70: 通知差分取得で返す終了 run 履歴の上限（DB 側はさらに pruning する）
     FINISHED_HISTORY_LIMIT = 500
     # B71: 実行中 run を cancel してから、実際にプロセスが終了するまでの間
@@ -992,14 +998,25 @@ class ReplyDispatcher:
         `GET /runs?finished_only=true&since=` が 0 件になって完了通知(N1)が
         永久に落ちていた。watcher が pid の終了を観測した時点で記録する。
         exit_code は spawn していないので取れない（None のまま。推測しない）。
+
+        B102: 記録は (thread_id, pid) で冪等。観測者（is_running / watcher）が2つあり、
+        その間に同じスレッドの次の run が終わって `_last_runs` が置き換わっても
+        二重記録しないよう、`_last_runs` とは別に記録済み pid を控える。
         """
+        now = time.time()
+        key = (thread_id, int(pid))
+        with cls._lock:
+            for old_key, ts in list(cls._adopted_exit_recorded.items()):
+                if now - ts > cls.ADOPTED_EXIT_RECORD_TTL:
+                    cls._adopted_exit_recorded.pop(old_key, None)
+            if key in cls._adopted_exit_recorded:
+                return None
         row: Optional[dict] = None
         if cls._store is not None:
             try:
                 row = cls._store.get_active_run(thread_id, pid)
             except Exception:
                 row = None
-        now = time.time()
         started_at = float(row["started_at"]) if row and row.get("started_at") is not None else now
         log_path = (row or {}).get("log_path") or ""
         if not log_path:
@@ -1024,6 +1041,7 @@ class ReplyDispatcher:
                 if prev.pid == pid or prev.finished_at >= now:
                     return None
             cls._last_runs[thread_id] = record
+            cls._adopted_exit_recorded[key] = now
         if cls._store is not None:
             try:
                 cls._store.set_finished_run(

@@ -332,6 +332,16 @@
   死亡観測時に `record_adopted_exit()` を通してから行を捨てる（(thread_id, pid) で冪等）。
   pytest 4件（`test_adopted_exit_metadata.py`）＋隔離 :8766 E2E。
 
+- [x] **B102 (bridge) adopted run の終了が観測者2つで二重記録され、完了通知が重複する（継続モードで発見・N1）**:
+  B101 で `is_running()`（アプリのポーリング・`/reply`・キュー pump が通る）も終了を記録するようになったため、
+  adopted run の観測者が「is_running」と「1秒間隔の watcher」の2つになったが、冪等性の条件は
+  `_last_runs[thread_id]` が同じ pid を指していることだけだった。両者の間（最大1秒）に同じスレッドで
+  次の run が走って終わると `_last_runs` がそちらに置き換わり、watcher が**同じ run をもう一度**記録していた
+  （実測: 隔離 :8766 で `/runs?finished_only=true&since=` に同一 pid が2件、しかも2件目は
+  `agent=""` / 実行時間 0.00s＝`active_runs` 行が既に消えているためメタデータも欠落。THREAD_ROWS は pid が重複）。
+  `_adopted_exit_recorded[(thread_id, pid)]`（TTL 3600s）を追加し、`record_adopted_exit()` の先頭で
+  「記録済みなら何もしない」を判定する。pytest 4件（`test_adopted_exit_duplicate.py`）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
