@@ -236,7 +236,8 @@ fun InboxScreen(
     onUpsertWorkspace: (path: String, alias: String, pinned: Boolean, markUsed: Boolean) -> Unit,
     onToggleWorkspacePin: (String) -> Unit,
     onRemoveWorkspace: (String) -> Unit,
-    onConversationFontScaleChange: (Float) -> Unit = {}
+    onConversationFontScaleChange: (Float) -> Unit = {},
+    onInboxListFontScaleChange: (Float) -> Unit = {}
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -451,6 +452,8 @@ fun InboxScreen(
                                     onBulkMarkRead = onBulkMarkRead,
                                     onBulkArchive = onBulkArchive,
                                     onListScroll = onListScroll,
+                                    inboxListFontScale = state.settings.inboxListFontScale,
+                                    onInboxListFontScaleChange = onInboxListFontScaleChange,
                                     modifier = Modifier.width(360.dp).fillMaxHeight()
                                 )
                                 VerticalDivider()
@@ -550,6 +553,8 @@ fun InboxScreen(
                             onBulkMarkRead = onBulkMarkRead,
                             onBulkArchive = onBulkArchive,
                             onListScroll = onListScroll,
+                            inboxListFontScale = state.settings.inboxListFontScale,
+                            onInboxListFontScaleChange = onInboxListFontScaleChange,
                             modifier = Modifier.fillMaxSize()
                         )
                         }
@@ -653,6 +658,8 @@ private fun ThreadListPane(
     onBulkMarkRead: (List<String>) -> Unit,
     onBulkArchive: (List<String>) -> Unit,
     onListScroll: (Int, Int) -> Unit = { _, _ -> },
+    inboxListFontScale: Float = 1f,
+    onInboxListFontScaleChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val visibleThreads = remember(state.threads, state.searchResults, state.searchQuery, state.filter, state.selectedLabel, state.selectedWorkspace, state.selectedAgent, state.sortOrder) {
@@ -692,6 +699,13 @@ private fun ThreadListPane(
             selectedAgent = state.selectedAgent
         )
     }
+
+    // トレイ（スレッド一覧）の文字倍率。ピンチ中は即時反映し、確定時に保存する。
+    var listZoom by remember { mutableFloatStateOf(inboxListFontScale) }
+    LaunchedEffect(inboxListFontScale) {
+        listZoom = inboxListFontScale
+    }
+    val trayDensity = LocalDensity.current
 
     Column(modifier = modifier) {
         OutlinedTextField(
@@ -914,10 +928,41 @@ private fun ThreadListPane(
             onClearAllFilters = onClearAllFilters
         )
 
+        CompositionLocalProvider(
+            LocalDensity provides Density(
+                density = trayDensity.density,
+                fontScale = trayDensity.fontScale * listZoom
+            )
+        ) {
         PullToRefreshBox(
             isRefreshing = state.isLoadingList,
             onRefresh = onRefresh,
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    // 2本指ピンチのときだけズームを消費し、1本指スクロールは LazyColumn に通す。
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var gestureScale = listZoom
+                        var zoomed = false
+                        do {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                if (zoomChange != 1f) {
+                                    gestureScale = applyConversationZoomStep(gestureScale, zoomChange)
+                                    listZoom = gestureScale
+                                    zoomed = true
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                        if (zoomed) {
+                            onInboxListFontScaleChange(gestureScale)
+                        }
+                    }
+                }
         ) {
             if (visibleThreads.isEmpty() && !state.isLoadingList) {
                 Box(
@@ -1012,6 +1057,7 @@ private fun ThreadListPane(
                     HorizontalDivider()
                 }
             }
+        }
         }
         }
     }

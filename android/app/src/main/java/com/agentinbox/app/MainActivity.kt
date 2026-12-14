@@ -119,6 +119,8 @@ class MainActivity : ComponentActivity() {
                                 if (enabled) requestNotificationPermissionIfNeeded()
                             },
                             onSnippetMaxLinesChange = { viewModel.updateSnippetMaxLines(it) },
+                            onInboxListFontScaleChange = { viewModel.updateInboxListFontScale(it) },
+                            onConversationFontScaleChange = { viewModel.updateConversationFontScale(it) },
                             onDefaultAgentChange = { viewModel.updateDefaultAgent(it) },
                             onDefaultWorkspaceChange = { viewModel.updateDefaultWorkspace(it) },
                             onBrowseWorkspaces = { viewModel.browseWorkspaces(it) },
@@ -256,7 +258,8 @@ class MainActivity : ComponentActivity() {
                             },
                             onToggleWorkspacePin = { viewModel.toggleWorkspacePin(it) },
                             onRemoveWorkspace = { viewModel.removeSavedWorkspace(it) },
-                            onConversationFontScaleChange = { viewModel.updateConversationFontScale(it) }
+                            onConversationFontScaleChange = { viewModel.updateConversationFontScale(it) },
+                            onInboxListFontScaleChange = { viewModel.updateInboxListFontScale(it) }
                         )
                     }
                 }

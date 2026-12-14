@@ -2028,6 +2028,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateInboxListFontScale(scale: Float) {
+        viewModelScope.launch {
+            store.saveInboxListFontScale(scale)
+        }
+    }
+
     fun syncPreferencesFromServer() {
         val auth = _uiState.value.auth ?: return
         viewModelScope.launch {

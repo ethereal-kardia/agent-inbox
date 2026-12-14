@@ -35,7 +35,8 @@ data class AppSettings(
     val shortcutsPerRow: Int = 6,
     val savedWorkspaces: List<SavedWorkspace> = emptyList(),
     val notifyOnRunFinished: Boolean = true,
-    val conversationFontScale: Float = 1f
+    val conversationFontScale: Float = 1f,
+    val inboxListFontScale: Float = 1f
 )
 
 /** 通知ワーカーの前回観測状態（実行中スレッドと、通知済み終了時刻）。 */
@@ -59,6 +60,7 @@ class AppStore(private val context: Context) {
         private val KEY_SHOW_THREAD_AVATARS = booleanPreferencesKey("show_thread_avatars")
         private val KEY_SNIPPET_MAX_LINES = intPreferencesKey("snippet_max_lines")
         private val KEY_CONVERSATION_FONT_SCALE = floatPreferencesKey("conversation_font_scale")
+        private val KEY_INBOX_LIST_FONT_SCALE = floatPreferencesKey("inbox_list_font_scale")
         private val KEY_DEFAULT_AGENT = stringPreferencesKey("default_agent")
         private val KEY_DEFAULT_WORKSPACE = stringPreferencesKey("default_workspace")
         private val KEY_REPLY_SHORTCUTS = stringPreferencesKey("reply_shortcuts_json")
@@ -111,6 +113,9 @@ class AppStore(private val context: Context) {
         val conversationFontScale = clampConversationFontScale(
             prefs[KEY_CONVERSATION_FONT_SCALE] ?: 1f
         )
+        val inboxListFontScale = clampConversationFontScale(
+            prefs[KEY_INBOX_LIST_FONT_SCALE] ?: 1f
+        )
         val agent = normalizeAgentName(prefs[KEY_DEFAULT_AGENT])
         val workspace = prefs[KEY_DEFAULT_WORKSPACE].orEmpty()
         val shortcutsRaw = prefs[KEY_REPLY_SHORTCUTS]
@@ -141,7 +146,8 @@ class AppStore(private val context: Context) {
             shortcutsPerRow = perRow,
             savedWorkspaces = savedWorkspaces,
             notifyOnRunFinished = notifyOnRunFinished,
-            conversationFontScale = conversationFontScale
+            conversationFontScale = conversationFontScale,
+            inboxListFontScale = inboxListFontScale
         )
     }
 
@@ -239,6 +245,12 @@ class AppStore(private val context: Context) {
     suspend fun saveConversationFontScale(scale: Float) {
         dataStore.edit { prefs ->
             prefs[KEY_CONVERSATION_FONT_SCALE] = clampConversationFontScale(scale)
+        }
+    }
+
+    suspend fun saveInboxListFontScale(scale: Float) {
+        dataStore.edit { prefs ->
+            prefs[KEY_INBOX_LIST_FONT_SCALE] = clampConversationFontScale(scale)
         }
     }
 

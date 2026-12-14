@@ -114,6 +114,9 @@
     <string name="run_notification_interrupted_title">Agent stopped</string>
     <string name="run_notification_interrupted_text">%1$s · %2$s (stopped)</string>
     <string name="settings_snippet_lines">Preview lines</string>
+    <string name="settings_text_size_hint">Text size for each pane (10%–300%). Pinch with two fingers to change it too.</string>
+    <string name="settings_inbox_list_text_size">Inbox list text size</string>
+    <string name="settings_conversation_text_size">Conversation text size</string>
     <string name="settings_section_defaults">New Session Defaults</string>
     <string name="settings_default_agent">Default Agent</string>
     <string name="settings_default_workspace">Default Workspace</string>

@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -42,6 +43,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,6 +63,50 @@ import com.agentinbox.app.data.ThemeMode
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
+@Composable
+private fun TextSizeSettingRow(
+    label: String,
+    scale: Float,
+    onScaleChange: (Float) -> Unit
+) {
+    // ドラッグ中はDataStoreに書かず、指を離した時だけ通知する。
+    var localPercent by remember(scale) { mutableFloatStateOf(scale * 100f) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = conversationZoomPercentText(localPercent / 100f),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            TextButton(
+                onClick = {
+                    localPercent = DEFAULT_CONVERSATION_FONT_SCALE * 100f
+                    onScaleChange(DEFAULT_CONVERSATION_FONT_SCALE)
+                }
+            ) {
+                Text(stringResource(R.string.reset_title))
+            }
+        }
+        Slider(
+            value = localPercent,
+            onValueChange = { localPercent = it },
+            onValueChangeFinished = {
+                onScaleChange(kotlin.math.round(localPercent) / 100f)
+            },
+            valueRange = MIN_CONVERSATION_FONT_SCALE * 100f..MAX_CONVERSATION_FONT_SCALE * 100f,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -70,6 +116,8 @@ fun SettingsScreen(
     onShowThreadAvatarsChange: (Boolean) -> Unit,
     onNotifyOnRunFinishedChange: (Boolean) -> Unit,
     onSnippetMaxLinesChange: (Int) -> Unit,
+    onInboxListFontScaleChange: (Float) -> Unit = {},
+    onConversationFontScaleChange: (Float) -> Unit = {},
     onDefaultAgentChange: (String) -> Unit,
     onDefaultWorkspaceChange: (String) -> Unit,
     onBrowseWorkspaces: (String?) -> Unit,
@@ -373,6 +421,26 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = stringResource(R.string.settings_text_size_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    TextSizeSettingRow(
+                        label = stringResource(R.string.settings_inbox_list_text_size),
+                        scale = state.settings.inboxListFontScale,
+                        onScaleChange = onInboxListFontScaleChange
+                    )
+
+                    TextSizeSettingRow(
+                        label = stringResource(R.string.settings_conversation_text_size),
+                        scale = state.settings.conversationFontScale,
+                        onScaleChange = onConversationFontScaleChange
+                    )
                 }
             }
 
