@@ -323,6 +323,15 @@
   「その run の分だけ」消す（通常/置き換え/created run 終了/adopted 終了の4経路）。
   pytest 2件（`test_cancel_grace_reset.py`）＋実プロセス probe（修正後 `leaked False` / `[SIGTERM]`）。
 
+- [x] **B101 (bridge) 状態確認が adopted run の終了を先に観測すると完了記録のメタデータが消える（継続モードで発見・N1/N2）**:
+  `is_running()` は adopted pid の死亡を観測すると `record_adopted_exit()` を通さずに `_adopted` と
+  `active_runs` 行を捨てていた。watcher は1秒間隔なので、`GET /queue` の `running`・`/reply`・
+  キュー pump（すべて `is_running()` を通る）が先に終了を観測すると、終了記録は `active_runs` から
+  agent / started_at / log_path / cwd を復元できず agent="" / 実行時間0秒 / log_path=推測値 になり、
+  完了通知(N1)の中身が失われていた（実測: 隔離 :8766 で `agent=""` / duration 0.00s）。
+  死亡観測時に `record_adopted_exit()` を通してから行を捨てる（(thread_id, pid) で冪等）。
+  pytest 4件（`test_adopted_exit_metadata.py`）＋隔離 :8766 E2E。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

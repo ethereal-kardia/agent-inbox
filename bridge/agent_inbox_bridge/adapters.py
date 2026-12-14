@@ -1245,11 +1245,21 @@ class ReplyDispatcher:
         if adopted is not None:
             if _pid_alive(adopted):
                 return True
-            # 引き継いだ run も終わっている（cancel 後など）。ここで掃除する
+            # 引き継いだ run も終わっている（cancel 後など）。ここで掃除する。
+            # B101: active_runs 行を捨てる前に record_adopted_exit() を通す。行を先に
+            # 消すと agent / started_at / log_path / cwd を復元できず、watcher(1秒間隔)
+            # より先に状態確認（GET /queue の running・/reply・キュー pump）が終了を
+            # 観測した時点で、完了記録が agent="" / 実行時間0秒 の壊れた行になる
+            # （＝完了通知 N1 の中身が失われる）。記録は (thread_id, pid) で冪等なので
+            # 後から watcher が同じ run を記録しても二重にはならない。
             with cls._lock:
                 if cls._adopted.get(thread_id) == adopted:
                     cls._adopted.pop(thread_id, None)
                 cls._clear_cancelling(thread_id, adopted)
+            try:
+                cls.record_adopted_exit(thread_id, adopted)
+            except Exception:
+                pass
             if cls._store is not None:
                 try:
                     cls._store.delete_active_run_if_pid(thread_id, adopted)
