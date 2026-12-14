@@ -1,5 +1,6 @@
 import threading
 import time
+from functools import lru_cache
 from typing import Callable, Dict, List, Literal, Optional, Tuple
 
 import json
@@ -32,6 +33,11 @@ from .models import (
 )
 
 
+# B137: 一覧/page 組み立ては同じタイムスタンプ文字列・epoch を1リクエストで何百回も
+# 変換する（`/threads?limit=150` 実測: to_iso_utc 450回・parse_epoch 1051回）。
+# 入力は DB の行由来の不変値で関数は純粋なので、値単位で結果をメモ化する
+# （版管理は不要。DB が変われば新しい値が来る）。件数は上限付き。
+@lru_cache(maxsize=8192)
 def to_iso_utc(val) -> str:
     if val is None or val == "":
         return ""
@@ -79,6 +85,7 @@ def _proc_start_ticks(pid: int) -> Optional[int]:
         return None
 
 
+@lru_cache(maxsize=16384)
 def parse_epoch(val: Optional[str]) -> float:
     if not val:
         return 0.0
