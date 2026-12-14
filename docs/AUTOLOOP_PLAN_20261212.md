@@ -437,6 +437,14 @@
   （`active_runs.query_file`、mkstemp で一意）が argv に現れ、starttime も一致する時だけ同一とみなす
   （cancel と SIGKILL escalation の両方）。`_bind_created_run` でも query_file を保持する。pytest 5件追加。
 
+- [x] **B115 (android) cancel 後のキュー継続が画面に出ない（継続モードで発見・N2）**:
+  bridge の `/cancel` は実行中 run だけを止め、キュー(N2)は reaper が次を dispatch する（仕様）。
+  実測（隔離 :8766・偽 hermes 1.5s）: reply→queue×2→cancel で `cancelled=true` の後も
+  残り2件が順に走り、終了履歴3件（-15 / 0 / 0）。しかしアプリは cancel 成功で `replyPollJob` を
+  止めたまま追跡を再開せず、キューが走っている間も idle 表示のまま（進捗・停止・完了が出ない）。
+  cancel 成功後に `/run` と `/queue` を1回読み、残っていれば追跡を再開する（`shouldResumeTrackingAfterCancel`）。
+  JUnit 7件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

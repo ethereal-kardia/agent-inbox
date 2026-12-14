@@ -624,6 +624,22 @@ fun shouldQueueAfterReplyConflict(statusCode: Int?): Boolean = statusCode == 409
 fun shouldKeepPolling(running: Boolean, queuedCount: Int): Boolean =
     running || queuedCount > 0
 
+/**
+ * cancel 成功後にライブ追跡を再開すべきか（N2）。
+ *
+ * bridge の `/cancel` は「いま走っている run」を止めるだけで、実行中キュー(N2)は
+ * reaper が run 終了直後に次を dispatch するため止まらない（実測: 隔離 :8766 で
+ * cancel 後も残り2件が順に走り、終了履歴が3件になった）。ところがアプリ側は
+ * cancel 成功で `replyPollJob` を止めたまま追跡を再開していなかったため、
+ * キューが続いている間も画面は idle のまま（進捗・停止・完了表示が出ない）で、
+ * 「止めたのに裏で走り続けているのが見えない」状態になっていた。
+ *
+ * run / queue の取得に失敗した項目は null。run が生きているか、キューが残っていれば再開する
+ * （両方不明なら再開しない＝従来動作）。
+ */
+fun shouldResumeTrackingAfterCancel(runRunning: Boolean?, queuedCount: Int?): Boolean =
+    runRunning == true || (queuedCount ?: 0) > 0
+
 /** キュー表示用の1行プレビュー（長すぎる指示は折る）。 */
 fun queuePreview(message: String, limit: Int = 60): String {
     val oneLine = message.replace(Regex("\\s+"), " ").trim()

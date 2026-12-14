@@ -35,6 +35,7 @@ import com.agentinbox.app.data.ThreadQueueResponse
 import com.agentinbox.app.data.resolveReplyRoute
 import com.agentinbox.app.data.shouldQueueAfterReplyConflict
 import com.agentinbox.app.data.shouldKeepPolling
+import com.agentinbox.app.data.shouldResumeTrackingAfterCancel
 import com.agentinbox.app.data.ThreadStatsResponse
 import com.agentinbox.app.data.ThreadSummary
 import com.agentinbox.app.data.UnauthorizedException
@@ -1517,6 +1518,9 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 refreshThreads()
                 // cancel 成功直後（中断後は使用量も必ず変わる）
                 refreshContextUsage(threadId)
+                // N2: cancel は実行中 run だけを止める。キューが残っていれば bridge は
+                // 次を自動 dispatch するので、追跡を止めたままだと画面が止まったように見える。
+                resumeTrackingAfterCancel(threadId)
             }.onFailure { err ->
                 _uiState.update { it.copy(isCancelling = false) }
                 handleApiError(err)
@@ -1553,6 +1557,50 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isRewinding = false) }
                 handleApiError(err)
             }
+        }
+    }
+
+    /**
+     * cancel 成功後、止まっていないもの（キュー・生きた run）が残っていれば追跡を再開する（N2）。
+     *
+     * 従来は cancel 成功で `replyPollJob` を止めたまま再開しなかったため、キューが続いても
+     * 画面は idle のままで、進捗・停止・完了のどれも更新されなかった（実測: bridge は
+     * cancel 後も残り2件を順に実行し終了履歴3件）。run/queue が取れない時は何もしない。
+     */
+    private fun resumeTrackingAfterCancel(threadId: String) {
+        val auth = _uiState.value.auth ?: return
+        viewModelScope.launch {
+            val run = runCatching {
+                BridgeApiClient.getThreadRun(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId,
+                    tailLines = RUN_TAIL_LINES
+                )
+            }.getOrNull()
+            val queue = runCatching {
+                BridgeApiClient.getThreadQueue(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId
+                )
+            }.getOrNull()
+            if (!shouldResumeTrackingAfterCancel(run?.running, queue?.total)) return@launch
+            if (_uiState.value.selectedThreadId != threadId) return@launch
+            _uiState.update { state ->
+                state.copy(
+                    runStatus = run ?: state.runStatus,
+                    queue = queue ?: state.queue,
+                    // キューが続くなら実行中表示に戻す（cancel 時の楽観的な idle を上書き）
+                    selectedDetail = state.selectedDetail?.let { d ->
+                        if (d.id == threadId) d.copy(status = "running") else d
+                    },
+                    threads = state.threads.map { t ->
+                        if (t.id == threadId) t.copy(status = "running") else t
+                    }
+                )
+            }
+            startReplyPolling(threadId, _uiState.value.selectedDetail?.messages?.size ?: 0)
         }
     }
 
