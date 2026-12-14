@@ -428,6 +428,15 @@
   状態DB/検索DBを一時ディレクトリへ隔離し、`StateStore` は pytest 配下で本番DBを開こうとしたら
   `ProductionStateDbInTestsError` を投げる（二重の安全弁）。pytest 6件追加。
 
+- [x] **B114 (bridge) 再起動後に引き継いだ作成 run（初回プロンプト）の cancel が効かない（継続モードで発見・N2）**:
+  初回プロンプトの argv は `hermes chat --query-file <tmp> --oneshot` でセッションIDを含まないため、
+  B75/B80 の「argv に external_id を要求」する adopted 判定が「別プロセス」と誤認し、cancel が
+  シグナルを送らずに追跡だけ捨てていた（実測: 隔離 :8766 で `cancelled=false` / プロセス生存 /
+  `/threads/{id}/run` running=false / 直後の `/reply` が 202 で同一セッションへ二重 spawn）。
+  `_adopted_process_is_run()` を追加し、作成 run は起動時に永続化した一時クエリファイル
+  （`active_runs.query_file`、mkstemp で一意）が argv に現れ、starttime も一致する時だけ同一とみなす
+  （cancel と SIGKILL escalation の両方）。`_bind_created_run` でも query_file を保持する。pytest 5件追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

@@ -1506,7 +1506,7 @@ class ReplyDispatcher:
                 time.sleep(0.2)
             if not _pid_alive(pid):
                 return
-            if external_id and not cls._looks_like_agent_process(pid, agent, external_id):
+            if not cls._adopted_process_is_run(thread_id, pid, agent, external_id):
                 print(
                     f"[cancel] skip pid {pid}: cmdline is not a {agent} process",
                     flush=True,
@@ -1577,7 +1577,13 @@ class ReplyDispatcher:
                     f"[cancel] skip pid {adopted}: cmdline unreadable",
                     flush=True,
                 )
-            elif not cls._cmdline_matches_agent(cmdline, thread.agent, thread.external_id or ""):
+            elif not cls._adopted_process_is_run(
+                thread.id,
+                adopted,
+                thread.agent,
+                thread.external_id or "",
+                args=cmdline,
+            ):
                 # 別人の pid: 殺さず、この行は stale として捨てる（thread が永久に running で
                 # 詰まるのを防ぐ。reply 409 / キューの停止もこの行が原因）。
                 print(
@@ -1749,6 +1755,55 @@ class ReplyDispatcher:
         if args is None:
             return False
         return cls._cmdline_matches_agent(args, agent, external_id)
+
+    @classmethod
+    def _adopted_process_is_run(
+        cls,
+        thread_id: str,
+        pid: int,
+        agent: str,
+        external_id: str,
+        args: Optional[List[str]] = None,
+    ) -> bool:
+        """adopted pid が「そのスレッドの run」かを判定する（誤殺防止の最終ゲート）。
+
+        B75/B80 は argv に external_id があることを要求した。しかし `POST /threads` の
+        初回プロンプト（作成 run）は起動時点でセッションIDが存在せず、argv は
+        `hermes chat --query-file <tmp> --oneshot` で external_id を含まない。
+        そのため再起動後に引き継いだ作成 run を「別プロセス」と誤判定し、cancel が
+        シグナルを送らずに追跡だけ捨てていた（実測: `cancelled=false` / プロセス生存 /
+        `running=false` / 直後の `/reply` が 202 で同一セッションへ二重 spawn）。
+        作成 run だけは、起動時に永続化した一時クエリファイルのパス（`active_runs.query_file`、
+        mkstemp で一意）が argv に現れ、かつ starttime が一致する場合に同一 run とみなす
+        （別セッションの agent プロセスや pid 再利用は一致しないので殺さない）。
+        """
+        argv = args if args is not None else cls._process_cmdline(pid)
+        if argv is None:
+            return False
+        if cls._cmdline_matches_agent(argv, agent, external_id or ""):
+            return True
+        if not cls._cmdline_matches_agent(argv, agent, ""):
+            return False
+        # ここからは「argv にセッションIDが無い run」＝作成 run だけを対象にする。
+        # 同一性の根拠は起動時に永続化した一時クエリファイルのパス（mkstemp で一意）と
+        # starttime。どちらも一致しなければ無関係プロセスとみなして殺さない。
+        store = cls._store
+        if store is None:
+            return False
+        try:
+            row = store.get_active_run(thread_id, pid)
+        except Exception:
+            return False
+        if not row:
+            return False
+        query_file = row.get("query_file")
+        if not query_file or query_file not in " ".join(argv):
+            return False
+        stored = row.get("start_ticks")
+        current = _proc_start_ticks(pid)
+        if stored is not None and current is not None and int(stored) != int(current):
+            return False
+        return True
 
     @classmethod
     def _resolve_bin(cls, env_key: str, default_name: str, fallback_path: str) -> Optional[str]:
@@ -2198,6 +2253,9 @@ class ReplyDispatcher:
                         log_path=rec["log_path"],
                         cwd=rec["cwd"],
                         start_ticks=_proc_start_ticks(pid),
+                        # 作成 run は argv にセッションIDが無いため、再起動後の
+                        # cancel が同一 run を判定できるよう query_file を保持する
+                        query_file=rec.get("query_file"),
                     )
                 except Exception:
                     pass
@@ -2599,6 +2657,9 @@ class ReplyDispatcher:
                 "thread_id": None,
                 "exited_at": None,
                 "exit_code": None,
+                # 再起動後の cancel が同一 run を判定するための一意な手がかり
+                # （argv に残る一時クエリファイルのパス）
+                "query_file": temp_query_file,
             }
             with cls._lock:
                 cls._created_runs[proc.pid] = created_rec
