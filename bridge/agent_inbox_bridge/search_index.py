@@ -616,10 +616,17 @@ class AgySearchIndex:
         }
 
     def search_term(self, term: str, brain_dir: Optional[str] = None, auto_sync: bool = True) -> Dict[str, str]:
-        """Search for term in index."""
+        """Search for term in index.
+
+        B149: 検索結果を検索DBの変化トークン付きで再利用する（B147 の hermes/opencode と同型）。
+        sync は毎回走らせる（brain_dir の変化を検知して DB を更新するため）が、DB が
+        前回から１バイトも変わっていなければ FTS 検索の結果は同じなのでキャッシュを返す。
+        """
         if auto_sync:
             self.sync(brain_dir)
-        
+        return _cached_term_search("agy", self.db_path, term, lambda: self._search_term_uncached(term))
+
+    def _search_term_uncached(self, term: str) -> Dict[str, str]:
         with self.lock:
             conn = _search_read_connection(self.db_path)
             
