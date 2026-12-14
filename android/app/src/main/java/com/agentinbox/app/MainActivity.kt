@@ -30,6 +30,7 @@ import com.agentinbox.app.data.ThemeMode
 import com.agentinbox.app.notify.AppForegroundTracker
 import com.agentinbox.app.notify.RunNotifications
 import com.agentinbox.app.notify.RunWatchScheduler
+import com.agentinbox.app.notify.shouldRebaselineOnEnable
 import com.agentinbox.app.ui.InboxScreen
 import com.agentinbox.app.ui.InboxViewModel
 import com.agentinbox.app.ui.NEW_SESSION_THREAD_ID
@@ -303,11 +304,18 @@ class MainActivity : ComponentActivity() {
     private fun startRunWatch() {
         RunNotifications.ensureChannel(this)
         lifecycleScope.launch {
+            var previousEnabled: Boolean? = null
             viewModel.uiState
                 .filter { !it.isInitializing }
                 .map { it.settings.notifyOnRunFinished }
                 .distinctUntilChanged()
                 .collect { enabled ->
+                    // OFF→ON に戻した時は、OFF 中に終わった run を一斉通知しないよう
+                    // 基準を作り直してからワーカーを再開する（B116）。
+                    if (shouldRebaselineOnEnable(previousEnabled, enabled)) {
+                        viewModel.rebaselineRunWatchWatermark()
+                    }
+                    previousEnabled = enabled
                     RunWatchScheduler.sync(this@MainActivity, enabled)
                     if (enabled) requestNotificationPermissionIfNeeded()
                 }

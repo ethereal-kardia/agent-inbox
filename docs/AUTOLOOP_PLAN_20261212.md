@@ -445,6 +445,13 @@
   cancel 成功後に `/run` と `/queue` を1回読み、残っていれば追跡を再開する（`shouldResumeTrackingAfterCancel`）。
   JUnit 7件。
 
+- [x] **B116 (android) 通知OFF→ONで過去の完了が一斉通知される（継続モードで発見・N1）**:
+  通知設定をOFFにするとワーカーは解除されるが `runWatchSnapshot.finishedWatermark` はOFF前のまま残る。
+  ONに戻すと `GET /runs?finished_only=true&since=<OFF前>` がOFF中に終わった run を全部返し、
+  通知IDがスレッド単位でも別スレッドの古い完了がまとめて通知される（実測: 3スレッド×OFF中の完了で
+  `runsToNotify` が3件）。`shouldRebaselineOnEnable` でOFF→ONの遷移だけを検出し、ワーカー再開前に
+  watermarkを今へ進める（起動直後の初回emitは対象外）。JUnit 4件追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

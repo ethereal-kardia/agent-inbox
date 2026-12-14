@@ -33,9 +33,19 @@ class RunWatchWorker(
     private suspend fun watchOnce(): Result {
         val store = AppStore(applicationContext)
         val settings = store.appSettingsFlow.first()
-        if (!settings.notifyOnRunFinished) return Result.success()
-        val auth = store.authFlow.first() ?: return Result.success()
         val snapshot = store.runWatchSnapshotFlow.first()
+        if (!settings.notifyOnRunFinished) {
+            // 設定OFF中は通知しない。ただし watermark を OFF 前のまま残すと、
+            // ON に戻した瞬間に「OFF 中に終わった run」が一斉通知される（B116）。
+            // この分岐は解除直後に走り切ったワーカーの取りこぼし用の保険。
+            store.saveRunWatchSnapshot(
+                activeThreadIds = snapshot.activeThreadIds,
+                finishedWatermark = System.currentTimeMillis(),
+                baselineSet = true
+            )
+            return Result.success()
+        }
+        val auth = store.authFlow.first() ?: return Result.success()
 
         val finished = runCatching {
             BridgeApiClient.getFinishedRuns(

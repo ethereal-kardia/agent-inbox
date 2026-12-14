@@ -1967,6 +1967,21 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 通知設定を ON に戻した直後に、通知の基準（watermark）を今へ進める。
+     *
+     * OFF の間はワーカーが解除されていて watermark が止まるため、そのまま再開すると
+     * OFF 中に終わった run が全部「未通知」として返り、ON にした瞬間に古い完了が
+     * 一斉通知される（実測: 別スレッド3本の完了で通知対象3件）。基準を作り直すことで
+     * 「ON にした後で終わった run」だけを通知する。
+     */
+    suspend fun rebaselineRunWatchWatermark(nowMillis: Long = System.currentTimeMillis()) {
+        store.saveRunWatchSnapshot(
+            activeThreadIds = emptySet(),
+            finishedWatermark = nowMillis,
+            baselineSet = true
+        )
+    }
+
     fun updateSnippetMaxLines(lines: Int) {
         viewModelScope.launch {
             store.saveSnippetMaxLines(lines)

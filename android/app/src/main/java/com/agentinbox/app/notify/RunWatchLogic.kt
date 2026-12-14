@@ -76,6 +76,19 @@ fun dedupeFinishedRuns(runs: List<ThreadRunStatus>): List<ThreadRunStatus> {
 fun watermarkSinceSeconds(watermarkMillis: Long): Double = watermarkMillis / 1000.0
 
 /**
+ * 通知設定を OFF→ON に戻した時、通知の基準（watermark）を作り直すべきか。
+ *
+ * OFF の間はワーカーが解除され watermark が止まるため、そのまま再開すると
+ * 「OFF 中に終わった run」が全部 `runsToNotify` に載り、ON にした瞬間に
+ * 古い完了が一斉通知される（実測: 別スレッド3本の完了で通知対象3件）。
+ * 起動直後の初回 emit（previous == null）は切り替えではないので作り直さない
+ * （作り直すと、アプリを開く前に終わった正当な完了通知まで落ちる）。
+ */
+fun shouldRebaselineOnEnable(previousEnabled: Boolean?, enabled: Boolean): Boolean =
+    previousEnabled == false && enabled
+
+
+/**
  * 通知してよいかの判定。画面ON中の抑制（B57）はここに集約する。
  * - 設定OFFなら出さない
  * - アプリが前面なら出さない（見ているので不要）
