@@ -63,15 +63,15 @@ def _insert_session(session_id, title, activity_at, hidden=0):
 
 
 def _record_limits(monkeypatch):
-    """3アダプタの get_threads に渡された limit を記録する（挙動はそのまま）。"""
+    """3アダプタの get_threads に渡された (limit, ids) を記録する（挙動はそのまま）。"""
     calls = []
 
     def wrap(adapter, name):
         original = adapter.get_threads
 
-        def wrapper(limit=None):
-            calls.append((name, limit))
-            return original(limit)
+        def wrapper(limit=None, ids=None):
+            calls.append((name, limit, ids))
+            return original(limit, ids)
 
         monkeypatch.setattr(adapter, "get_threads", staticmethod(wrapper))
 
@@ -88,7 +88,12 @@ def _list(client, headers, **params):
     return r.json()
 
 
-def test_list_pushes_limit_into_adapters(client, monkeypatch):
+def test_list_builds_only_the_rows_that_fit_the_page(client, monkeypatch):
+    """B127: ページに残らない行の ThreadSummary は組み立てない。
+
+    旧実装は各アダプタに limit=2 を投げ、3アダプタ×2件を組み立ててから切っていた。
+    今は「各アダプタで時刻だけの上位2件 → 全体2位でカットオフ → 残った行だけ本構築」。
+    """
     headers = _get_auth_headers(client)
     now = time.time()
     for i in range(4):
@@ -98,7 +103,11 @@ def test_list_pushes_limit_into_adapters(client, monkeypatch):
     body = _list(client, headers, limit=2)
 
     assert calls, "アダプタが呼ばれていない"
-    assert all(limit == 2 for _, limit in calls), calls
+    # 盲目的な「全件」構築はしない（limit=None の全列挙はフィルタ時だけ）
+    assert all(limit is None for _, limit, _ids in calls), calls
+    # 本構築はカットオフ以上の ids だけ（page 件以下。同時刻の同着があれば page を超えうる）
+    assert all(ids is not None for _, _limit, ids in calls), calls
+    assert sum(len(ids) for _, _, ids in calls) == 2, calls
     assert len(body["items"]) == 2
     assert body["limit"] == 2 and body["offset"] == 0
     # total は全件数（ページに切った件数ではない）
@@ -138,7 +147,7 @@ def test_pinned_state_forces_full_enumeration(client, monkeypatch):
     calls = _record_limits(monkeypatch)
     body = _list(client, headers, limit=1)
 
-    assert all(limit is None for _, limit in calls), calls
+    assert all(limit is None for _, limit, _ids in calls), calls
     assert body["items"][0]["id"] == pinned_id
 
 
@@ -147,7 +156,7 @@ def test_filter_forces_full_enumeration(client, monkeypatch):
     calls = _record_limits(monkeypatch)
     body = _list(client, headers, limit=5, q="Hermes Task")
 
-    assert all(limit is None for _, limit in calls), calls
+    assert all(limit is None for _, limit, _ids in calls), calls
     assert any(t["id"] == "hermes:h1" for t in body["items"])
 
 
@@ -157,7 +166,7 @@ def test_default_call_without_archived_forces_full_enumeration(client, monkeypat
     calls = _record_limits(monkeypatch)
     r = client.get("/api/v1/threads", headers=headers, params={"limit": "5"})
     assert r.status_code == 200
-    assert all(limit is None for _, limit in calls), calls
+    assert all(limit is None for _, limit, _ids in calls), calls
 
 
 def test_pending_policy_forces_full_enumeration_and_binds(client, monkeypatch):
@@ -169,7 +178,7 @@ def test_pending_policy_forces_full_enumeration_and_binds(client, monkeypatch):
     calls = _record_limits(monkeypatch)
     body = _list(client, headers, limit=5)
 
-    assert all(limit is None for _, limit in calls), calls
+    assert all(limit is None for _, limit, _ids in calls), calls
     assert main.get_state_store().list_pending_exec_policies() == []
     bound = {t["id"]: t for t in body["items"]}
     assert bound["hermes:fresh"]["exec_policy"] == "readonly"

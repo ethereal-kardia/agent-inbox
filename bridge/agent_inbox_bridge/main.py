@@ -348,27 +348,19 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
             pass
 
 
-def _load_raw_threads(enabled: set, limit: Optional[int] = None) -> list[ThreadSummary]:
-    """有効エージェントのアダプタから生スレッド一覧を集約する。
+def _load_raw_threads(enabled: set) -> list[ThreadSummary]:
+    """有効エージェントのアダプタから生スレッド一覧を集約する（全列挙）。
 
-    `limit` を渡すと各アダプタの ORDER BY（更新の新しい順）に LIMIT を押し込み、
-    「新しい順に limit 件」だけを読む。一覧の1ページ分しか要らない時に全件の
-    `ThreadSummary` を組み立てないための経路（B125）。
-    紐付け（B83/B90）は全列挙が前提の副作用なので、未解決の紐付けがある間は
-    limit を無視して従来どおり全件を読む（呼び出し側も `_can_limit_thread_list()` で判定済み）。
+    一覧の1ページ分だけが要る時は `_load_page_threads()` を使う（B127）。
+    紐付け（B83/B90）は全列挙が前提の副作用なので、ここでだけ走らせる。
     """
-    if limit is not None and _pending_bindings_exist():
-        limit = None
     raw_threads: list[ThreadSummary] = []
     if "hermes" in enabled:
-        raw_threads.extend(HermesAdapter.get_threads(limit))
+        raw_threads.extend(HermesAdapter.get_threads())
     if "agy" in enabled:
-        raw_threads.extend(AgyAdapter.get_threads(limit))
+        raw_threads.extend(AgyAdapter.get_threads())
     if "opencode" in enabled:
-        raw_threads.extend(OpenCodeAdapter.get_threads(limit))
-    if limit is not None:
-        # 全列挙経路でだけ走る紐付けの副作用は、部分列挙では起こさない
-        return raw_threads
+        raw_threads.extend(OpenCodeAdapter.get_threads())
     # B90: 新規セッション作成の初回プロンプトを run として追跡対象に載せる。
     # B93: 先に対応付けることで、作成時の exec_policy を「その run のスレッド」へ
     # 直接適用できる（同じ一覧リクエスト内で解決する）。
@@ -382,6 +374,54 @@ def _load_raw_threads(enabled: set, limit: Optional[int] = None) -> list[ThreadS
         # 紐付け失敗で一覧取得自体を壊さない
         pass
     return raw_threads
+
+
+def _load_page_threads(enabled: set, page: int) -> list[ThreadSummary]:
+    """一覧の1ページ分だけを「まず時刻で絞ってから」組み立てる（B127）。
+
+    3つのアダプタはそれぞれ独立に「更新の新しい順 page 件」を持っているので、
+    全体の上位 page 件に入る候補は、その3リストのどれかに含まれる行だけ。
+    まず `list_page_meta()` で各アダプタの page 件の時刻だけを安く集め、
+    全体の page 位の時刻（カットオフ）を決めて、それ以上の行だけを
+    `get_threads(ids=...)` で本構築する。
+
+    なぜ要るか: 従来は各アダプタに `get_threads(limit=page)` を投げていたため、
+    3アダプタ×page 件ぶんの ThreadSummary を組み立ててから全体を並べ替えて
+    page 件に切っていた。opencode は1スレッドごとに `part` を JSON パースするので
+    150件で約31ms かかり、ページに残るのが10件でも同じだけ払っていた
+    （実DBコピー実測: 一覧 74.2ms → 39.9ms）。
+
+    返す並びは従来と同じ「アダプタ順（hermes→agy→opencode）× 各アダプタ内の
+    更新降順」で、呼び出し側の (pinned, updated_at) ソートに対して安定。
+    """
+    meta: list[dict] = []
+    if "hermes" in enabled:
+        meta.extend(HermesAdapter.list_page_meta(page))
+    if "agy" in enabled:
+        meta.extend(AgyAdapter.list_page_meta(page))
+    if "opencode" in enabled:
+        meta.extend(OpenCodeAdapter.list_page_meta(page))
+    if not meta:
+        return []
+
+    ordered = list(meta)  # 出力順（アダプタ順）を保つコピー
+    ranked = sorted(meta, key=lambda m: parse_epoch(m["updated_at"]), reverse=True)
+    # 全体の page 位の時刻。母数が page に満たない時は全件が対象。
+    cutoff = parse_epoch(ranked[page - 1]["updated_at"]) if len(ranked) >= page else 0.0
+    keep_ids: dict[str, list[str]] = {"hermes": [], "agy": [], "opencode": []}
+    for m in ranked:
+        if parse_epoch(m["updated_at"]) >= cutoff:
+            keep_ids[m["agent"]].append(m["external_id"])
+
+    built: dict[str, ThreadSummary] = {}
+    if "hermes" in enabled and keep_ids["hermes"]:
+        built.update({t.id: t for t in HermesAdapter.get_threads(ids=keep_ids["hermes"])})
+    if "agy" in enabled and keep_ids["agy"]:
+        built.update({t.id: t for t in AgyAdapter.get_threads(ids=keep_ids["agy"])})
+    if "opencode" in enabled and keep_ids["opencode"]:
+        built.update({t.id: t for t in OpenCodeAdapter.get_threads(ids=keep_ids["opencode"])})
+
+    return [built[m["id"]] for m in ordered if m["id"] in built]
 
 
 def _can_limit_thread_list(
@@ -1010,7 +1050,8 @@ def list_threads(
         overrides=overrides,
     ):
         page = offset + limit
-        limited = _load_raw_threads(enabled, limit=page)
+        # B127: まず時刻だけでページに残る行を絞り、その行だけ ThreadSummary を組み立てる。
+        limited = _load_page_threads(enabled, page)
         items_all = [apply_state_override(t, overrides.get(t.id)) for t in limited]
         items_all.sort(key=lambda t: (1 if t.pinned else 0, parse_epoch(t.updated_at)), reverse=True)
         # 件数は各アダプタの COUNT（本文を読まない軽量経路）で数える。

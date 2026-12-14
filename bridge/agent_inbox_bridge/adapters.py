@@ -152,23 +152,78 @@ def _hermes_thread_from_row(row, now: float) -> ThreadSummary:
 
 class HermesAdapter:
     @staticmethod
-    def get_threads(limit: Optional[int] = None) -> List[ThreadSummary]:
-        """一覧用の全セッション（`limit` 指定時は更新の新しい順にその件数だけ）。"""
+    def list_page_meta(limit: int) -> List[dict]:
+        """一覧の上位 `limit` 件の (id, updated_at) だけを返す軽量経路（B127）。
+
+        `get_threads()` は1行ごとに相関サブクエリ3本（本文抜粋）を回すので、
+        「全体のページに残るのはどのスレッドか」を決めるだけの用途には重すぎる。
+        ORDER BY は `get_threads()` と同じにして、返す id の並びが
+        `get_threads(limit)` の先頭と一致することをテストで固定する。
+        """
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
-            sql = _HERMES_THREAD_SELECT + """
+            rows = conn.execute(
+                """
+                SELECT s.id, s.last_activity_at, s.started_at
+                FROM sessions s
                 WHERE COALESCE(s.hidden, 0) = 0
                 ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
-                """
-            params: tuple = ()
-            if limit is not None:
-                sql += " LIMIT ?"
-                params = (int(limit),)
-            rows = conn.execute(sql, params).fetchall()
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        finally:
+            conn.close()
+        # updated_at は get_threads() と同じ式（`last_act or started_at`）で作り、
+        # 並び順の比較に使う値が経路でズレないようにする。
+        return [
+            {
+                "id": f"hermes:{row['id']}",
+                "external_id": str(row["id"]),
+                "agent": "hermes",
+                "updated_at": to_iso_utc(row["last_activity_at"] or row["started_at"]),
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def get_threads(
+        limit: Optional[int] = None, ids: Optional[List[str]] = None
+    ) -> List[ThreadSummary]:
+        """一覧用の全セッション（`limit` 指定時は更新の新しい順にその件数だけ）。
+
+        `ids`（external_id の列）を渡すと、その主キーだけを引く（B127 のページ組み立て用）。
+        """
+        db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
+        if not os.path.exists(db_path):
+            return []
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            if ids is not None:
+                if not ids:
+                    return []
+                placeholders = ",".join("?" for _ in ids)
+                sql = (
+                    _HERMES_THREAD_SELECT
+                    + f" WHERE s.id IN ({placeholders}) AND COALESCE(s.hidden, 0) = 0"
+                )
+                params: tuple = tuple(str(i) for i in ids)
+                rows = conn.execute(sql, params).fetchall()
+            else:
+                sql = _HERMES_THREAD_SELECT + """
+                    WHERE COALESCE(s.hidden, 0) = 0
+                    ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
+                    """
+                params = ()
+                if limit is not None:
+                    sql += " LIMIT ?"
+                    params = (int(limit),)
+                rows = conn.execute(sql, params).fetchall()
         finally:
             conn.close()
 
@@ -377,8 +432,54 @@ class HermesAdapter:
 
 class AgyAdapter:
     @staticmethod
-    def get_threads(limit: Optional[int] = None) -> List[ThreadSummary]:
-        """一覧用の会話（`limit` 指定時は更新の新しい順にその件数だけ）。"""
+    def _summaries_db_path() -> str:
+        return os.path.expanduser(
+            os.environ.get("AGY_SUMMARIES_DB", "~/.gemini/antigravity-cli/conversation_summaries.db")
+        )
+
+    @staticmethod
+    def list_page_meta(limit: int) -> List[dict]:
+        """一覧の上位 `limit` 件の (id, updated_at) だけを返す軽量経路（B127）。
+
+        詳細は HermesAdapter.list_page_meta のコメント参照。ORDER BY は
+        `get_threads()` と同じにして、並びが一致することをテストで固定する。
+        """
+        db_path = AgyAdapter._summaries_db_path()
+        if not os.path.exists(db_path):
+            return []
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                SELECT conversation_id, last_modified_time
+                FROM conversation_summaries
+                WHERE COALESCE(parent_conversation_id, '') = ''
+                ORDER BY last_modified_time DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "id": f"agy:{row['conversation_id']}",
+                "external_id": str(row["conversation_id"]),
+                "agent": "agy",
+                "updated_at": to_iso_utc(row["last_modified_time"]),
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def get_threads(
+        limit: Optional[int] = None, ids: Optional[List[str]] = None
+    ) -> List[ThreadSummary]:
+        """一覧用の会話（`limit` 指定時は更新の新しい順にその件数だけ）。
+
+        `ids`（conversation_id の列）を渡すと、その会話だけを引く（B127 のページ組み立て用）。
+        """
         db_path = os.path.expanduser(
             os.environ.get("AGY_SUMMARIES_DB", "~/.gemini/antigravity-cli/conversation_summaries.db")
         )
@@ -387,17 +488,30 @@ class AgyAdapter:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
-            sql = """
+            select = """
                 SELECT conversation_id, title, preview, step_count,
                        last_modified_time, status, not_fully_idle, workspace_uris
                 FROM conversation_summaries
+                """
+            if ids is not None:
+                if not ids:
+                    return []
+                placeholders = ",".join("?" for _ in ids)
+                sql = (
+                    select
+                    + f" WHERE COALESCE(parent_conversation_id, '') = ''"
+                    + f" AND conversation_id IN ({placeholders})"
+                )
+                params: tuple = tuple(str(i) for i in ids)
+            else:
+                sql = select + """
                 WHERE COALESCE(parent_conversation_id, '') = ''
                 ORDER BY last_modified_time DESC
                 """
-            params: tuple = ()
-            if limit is not None:
-                sql += " LIMIT ?"
-                params = (int(limit),)
+                params = ()
+                if limit is not None:
+                    sql += " LIMIT ?"
+                    params = (int(limit),)
             rows = conn.execute(sql, params).fetchall()
         finally:
             conn.close()
@@ -704,25 +818,80 @@ class OpenCodeAdapter:
         return threads
 
     @staticmethod
-    def get_threads(limit: Optional[int] = None) -> List[ThreadSummary]:
+    def list_page_meta(limit: int) -> List[dict]:
+        """一覧の上位 `limit` 件の (id, updated_at) だけを返す軽量経路（B127）。
+
+        `get_threads()` は選んだセッションの `part` を全部 JSON パースするため
+        （150セッションで実測 31ms）、ページに残るかどうかを決めるだけなら
+        session テーブルの1列タイムスタンプだけで足りる（実測 0.3ms）。
+        ORDER BY は `get_threads()` と同じ。
+        """
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return []
-        # 上限は MAX_SESSIONS。`limit` 指定時はその範囲内でさらに絞る。
-        effective = OpenCodeAdapter.MAX_SESSIONS if limit is None else min(int(limit), OpenCodeAdapter.MAX_SESSIONS)
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
                 """
-                SELECT id, title, directory, time_created, time_updated
+                SELECT id, time_updated
                 FROM session
                 WHERE parent_id IS NULL AND time_archived IS NULL
                 ORDER BY time_updated DESC
                 LIMIT ?
                 """,
-                (effective,),
+                (min(int(limit), OpenCodeAdapter.MAX_SESSIONS),),
             ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "id": f"opencode:{row['id']}",
+                "external_id": str(row["id"]),
+                "agent": "opencode",
+                "updated_at": to_iso_utc(float(row["time_updated"]) / 1000.0),
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def get_threads(
+        limit: Optional[int] = None, ids: Optional[List[str]] = None
+    ) -> List[ThreadSummary]:
+        """一覧用のセッション（`limit` 指定時はその範囲内で更新の新しい順に）。
+
+        `ids`（session id の列）を渡すと、そのセッションだけを引く（B127 のページ組み立て用）。
+        """
+        db_path = OpenCodeAdapter._db_path()
+        if not os.path.exists(db_path):
+            return []
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            select = """
+                SELECT id, title, directory, time_created, time_updated
+                FROM session
+                WHERE parent_id IS NULL AND time_archived IS NULL
+                """
+            if ids is not None:
+                if not ids:
+                    return []
+                placeholders = ",".join("?" for _ in ids)
+                rows = conn.execute(
+                    select + f" AND id IN ({placeholders})",
+                    tuple(str(i) for i in ids),
+                ).fetchall()
+            else:
+                # 上限は MAX_SESSIONS。`limit` 指定時はその範囲内でさらに絞る。
+                effective = (
+                    OpenCodeAdapter.MAX_SESSIONS
+                    if limit is None
+                    else min(int(limit), OpenCodeAdapter.MAX_SESSIONS)
+                )
+                rows = conn.execute(
+                    select + " ORDER BY time_updated DESC LIMIT ?",
+                    (effective,),
+                ).fetchall()
             return OpenCodeAdapter._threads_from_rows(conn, rows)
         finally:
             conn.close()
