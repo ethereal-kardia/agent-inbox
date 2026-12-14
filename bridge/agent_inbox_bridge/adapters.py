@@ -1056,12 +1056,11 @@ class ReplyDispatcher:
         if not _pid_alive(pid) or (
             stored_ticks is not None and current_ticks is not None and int(stored_ticks) != current_ticks
         ):
-            # セッションを作ったかどうかも分からないまま終わった run。スレッドIDが無いので
-            # 完了通知の対象にはできない（存在しない thread_id を通知しない）。行だけ片付ける。
-            try:
-                store.delete_active_run(row["thread_id"])
-            except Exception:
-                pass
+            # B117: 停止中に終わった（または pid が再利用された）作成 run。
+            # 従来は行を捨てるだけで、セッションは残っているのに完了通知(N1)の根拠が
+            # どこにも残らなかった（`GET /runs?finished_only=true` が 0 件）。
+            # プロンプトでスレッドを1本に特定できた時だけ、終了 run として記録する。
+            cls._recover_finished_created_run(row, store)
             return
         rec = {
             "pid": pid,
@@ -1084,6 +1083,69 @@ class ReplyDispatcher:
         with cls._lock:
             cls._created_runs[pid] = rec
         threading.Thread(target=cls._watch_recovered_created_run, args=(rec,), daemon=True).start()
+
+    @classmethod
+    def _recover_finished_created_run(cls, row: dict, store) -> None:
+        """停止中に終わった作成 run を、特定できた場合だけ終了 run として記録する（B117）。
+
+        スレッドIDが分からないまま通知すると存在しない・別スレッドの完了を演出するので、
+        残っている一時クエリファイルのプロンプトと初回ユーザーメッセージが完全一致する
+        スレッドがちょうど1本ある時に限る。特定できなければ従来どおり行を捨てるだけ。
+        """
+        pid = int(row["pid"])
+        agent = row.get("agent") or ""
+        rec = {
+            "pid": pid,
+            "proc": None,
+            "agent": agent,
+            "cwd": row.get("cwd") or os.path.expanduser("~"),
+            "workspace": "",
+            "explicit_workspace": False,
+            "started_at": float(row.get("started_at") or time.time()),
+            "log_path": row.get("log_path") or "",
+            "known_ids": set(),
+            "known_recent_ids": None,
+            "query_file": row.get("query_file"),
+            "thread_id": None,
+            # 実際の終了時刻は観測できない（停止中）。観測時刻を終了時刻として記録する。
+            "exited_at": time.time(),
+            "exit_code": None,
+            "recovered": True,
+        }
+        thread = cls._match_recovered_created_thread(rec)
+        if thread is not None:
+            with cls._lock:
+                cls._created_runs[pid] = rec
+            # alive=False の経路: 完了を記録し、仮行を片付けてキューを流す
+            cls._bind_created_run(rec, thread)
+            return
+        try:
+            store.delete_active_run(row["thread_id"])
+        except Exception:
+            pass
+
+    @classmethod
+    def _match_recovered_created_thread(cls, rec: dict) -> Optional[ThreadSummary]:
+        """復元した（終了済み）作成 run のスレッドをプロンプト完全一致で1本に絞る。"""
+        prompt = cls._recovered_prompt(rec)
+        agent = rec.get("agent") or ""
+        if not prompt or not agent:
+            return None
+        threads = cls._agent_threads(agent)
+        if not threads:
+            return None
+        lo = float(rec["started_at"]) - 5.0
+        claimed = cls.created_run_claimed_thread_ids()
+        matches = [
+            t
+            for t in threads
+            if t.id not in claimed
+            and (parse_epoch(t.updated_at) or 0.0) >= lo
+            and cls._first_user_text(agent, t) == prompt
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return None
 
     @classmethod
     def _watch_recovered_created_run(cls, rec: dict) -> None:
