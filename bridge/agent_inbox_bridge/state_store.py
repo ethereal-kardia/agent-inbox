@@ -57,6 +57,27 @@ def clear_thread_states_cache() -> None:
         _STATES_CACHE.clear()
 
 
+# --- B140: validate_jwt の固定費（config と paired_devices の SELECT + 新規接続）-------
+# 認証付きリクエストはすべて validate_jwt を通る。実DBコピーでの実測（2026-12-15）:
+# 1回 0.33ms のうち jwt_secret の SELECT（新規接続込み）0.13ms と paired_devices の
+# SELECT 0.12ms。DB が変わっていない間は同じ値なので、B133 のオーバーレイと同じ
+# 「DB/WAL の版（inode, mtime_ns, size）」をキーにプロセス内へ保持する。
+# 失効・last_seen 更新・jwt_secret 変更は DB か WAL の版を変えるので、次のリクエストで
+# 必ずミスして読み直す（＝失効はキャッシュを経由しても即時に効く）。
+# 版はクエリの**前**に読む（読み取り中に書き込みが入った場合も次回ミスする側に倒れる）。
+_AUTH_CACHE_LOCK = threading.Lock()
+_SECRET_CACHE: dict[str, tuple] = {}          # db_path -> (version, secret)
+_DEVICE_CACHE: dict[tuple, tuple] = {}        # (db_path, jti) -> (version, row)
+_AUTH_CACHE_MAX = 512
+
+
+def clear_auth_cache() -> None:
+    """認証用のメモ化を捨てる（テスト・DB差し替え用）。"""
+    with _AUTH_CACHE_LOCK:
+        _SECRET_CACHE.clear()
+        _DEVICE_CACHE.clear()
+
+
 def _normalize_exec_policy(value) -> str:
     if isinstance(value, str):
         cleaned = value.strip().lower()
@@ -315,7 +336,10 @@ class StateStore:
         return (token, expires_at)
 
     def validate_jwt(self, token: str) -> dict:
-        secret = self._get_config_value("jwt_secret")
+        cache_key = os.path.abspath(os.path.expanduser(self.db_path))
+        # B140: 版はクエリの**前**に読む（後から書き込みが入った場合は次回ミスする）
+        version = _file_version(cache_key)
+        secret = self._cached_jwt_secret(cache_key, version)
         try:
             payload = jwt.decode(token, secret, algorithms=["HS256"])
         except Exception:
@@ -323,23 +347,49 @@ class StateStore:
         jti = payload.get("jti")
         if jti:
             now = time.time()
-            with sqlite3.connect(self.db_path) as conn:
-                row = conn.execute(
-                    "SELECT revoked_at, last_seen_at, created_at FROM paired_devices WHERE device_id = ?",
-                    (jti,),
-                ).fetchone()
-                if not row or row[0] is not None:
-                    return None
-                last_seen, created_at = row[1], row[2]
-                # B63: 初回認証は必ず記録する（未使用端末の自動失効が実使用端末を巻き込まないように）。
-                # 2回目以降は書き込みを抑えるため60秒間隔。
-                first_use = last_seen is None or (created_at is not None and last_seen <= created_at)
-                if first_use or (last_seen is not None and now - last_seen >= 60):
+            row_key = (cache_key, jti)
+            with _AUTH_CACHE_LOCK:
+                cached = _DEVICE_CACHE.get(row_key)
+            if cached is not None and cached[0] == version:
+                row = cached[1]
+            else:
+                with sqlite3.connect(self.db_path) as conn:
+                    row = conn.execute(
+                        "SELECT revoked_at, last_seen_at, created_at FROM paired_devices WHERE device_id = ?",
+                        (jti,),
+                    ).fetchone()
+                with _AUTH_CACHE_LOCK:
+                    if len(_DEVICE_CACHE) >= _AUTH_CACHE_MAX:
+                        _DEVICE_CACHE.clear()
+                    _DEVICE_CACHE[row_key] = (version, row)
+            if not row or row[0] is not None:
+                return None
+            last_seen, created_at = row[1], row[2]
+            # B63: 初回認証は必ず記録する（未使用端末の自動失効が実使用端末を巻き込まないように）。
+            # 2回目以降は書き込みを抑えるため60秒間隔。
+            first_use = last_seen is None or (created_at is not None and last_seen <= created_at)
+            if first_use or (last_seen is not None and now - last_seen >= 60):
+                with sqlite3.connect(self.db_path) as conn:
                     conn.execute(
                         "UPDATE paired_devices SET last_seen_at = ? WHERE device_id = ?",
                         (now, jti),
                     )
+                # 書いた内容をキャッシュに残さない（次の判定は読み直す）
+                with _AUTH_CACHE_LOCK:
+                    _DEVICE_CACHE.pop(row_key, None)
         return payload
+
+    def _cached_jwt_secret(self, cache_key: str, version: tuple) -> str:
+        """jwt_secret を DB の版つきでキャッシュする（B140）。"""
+        with _AUTH_CACHE_LOCK:
+            hit = _SECRET_CACHE.get(cache_key)
+        if hit is not None and hit[0] == version:
+            return hit[1]
+        secret = self._get_config_value("jwt_secret")
+        if secret is not None:
+            with _AUTH_CACHE_LOCK:
+                _SECRET_CACHE[cache_key] = (version, secret)
+        return secret
 
     def _get_config_value(self, key: str) -> str:
         with sqlite3.connect(self.db_path) as conn:
