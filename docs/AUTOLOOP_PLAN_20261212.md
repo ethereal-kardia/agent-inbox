@@ -312,6 +312,17 @@
   （`BEGIN IMMEDIATE`）にし、bind は「消費した項目だけ」を `remove_pending_exec_policies()` で消す。
   `list_*` は読み取り専用にする（毎リクエスト write-lock を取らない）。pytest 4件＋隔離 :8766 E2E。
 
+- [x] **B100 (bridge) cancel の「中断中」フラグが次の run に漏れ、初回 cancel が即 SIGKILL（継続モードで発見・N2）**:
+  `ReplyDispatcher._cancelling` はスレッド単位の dict で、どの run の中断中かを持たず、reaper の
+  「終了直後に次の run が載った」分岐（B94）で消していなかった。そのため cancel → 次の reply という
+  普通の操作の後もそのスレッドは「cancel の2回目」と判定され続け、次の run の**最初の** cancel が
+  SIGTERM ではなく SIGKILL になった（実測: 実プロセス＋window 確定 probe で
+  `leaked _cancelling: True` / `signal on first cancel of next run: [SIGKILL]`）。
+  SIGKILL は CLI の graceful shutdown（セッションDBのフラッシュ）を丸ごと飛ばす。
+  `_cancelling_pid` で run の pid を併記し、`_clear_cancelling(thread_id, pid)` で
+  「その run の分だけ」消す（通常/置き換え/created run 終了/adopted 終了の4経路）。
+  pytest 2件（`test_cancel_grace_reset.py`）＋実プロセス probe（修正後 `leaked False` / `[SIGTERM]`）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

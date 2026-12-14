@@ -851,8 +851,24 @@ class ReplyDispatcher:
     # （shutdown 中）を記録する。ここを空にすると is_running が即 False になり、
     # 同じセッションに対して2本目の run が spawn されてセッションDBを壊す。
     _cancelling: Dict[str, float] = {}
+    # B100: 「中断中」の状態が *どの run のものか* を pid で持つ。スレッド単位だけで持つと、
+    # 中断した run の終了直後に次の run が同じスレッドへ載った場合（B94 と同じ window）、
+    # 次の run が「cancel の2回目」と誤判定され、最初の cancel が SIGTERM ではなく
+    # SIGKILL になる（CLI がセッションDBを flush する機会を失う）。
+    _cancelling_pid: Dict[str, int] = {}
     # SIGTERM を無視する CLI でも永久に詰まらないよう、この秒数後に SIGKILL へ escalate する
     CANCEL_KILL_GRACE = 5.0
+
+    @classmethod
+    def _clear_cancelling(cls, thread_id: str, pid: Optional[int]) -> None:
+        """中断中フラグを、その run（pid）のものだけ消す（B100）。
+
+        pid が一致しない時は触らない（別の run が今まさに中断中の可能性がある）。
+        """
+        if pid is not None and cls._cancelling_pid.get(thread_id) not in (None, int(pid)):
+            return
+        cls._cancelling.pop(thread_id, None)
+        cls._cancelling_pid.pop(thread_id, None)
     # B90: `POST /threads` の初回プロンプト(create_session)は、その時点でスレッドIDが
     # 存在しないため run として追跡されていなかった（/runs に出ない・cancel 不可・
     # 完了通知が落ちる・実行中の /reply が同じセッションへ二重 spawn になる）。
@@ -1233,7 +1249,7 @@ class ReplyDispatcher:
             with cls._lock:
                 if cls._adopted.get(thread_id) == adopted:
                     cls._adopted.pop(thread_id, None)
-                cls._cancelling.pop(thread_id, None)
+                cls._clear_cancelling(thread_id, adopted)
             if cls._store is not None:
                 try:
                     cls._store.delete_active_run_if_pid(thread_id, adopted)
@@ -1361,6 +1377,7 @@ class ReplyDispatcher:
             if cancelled and not already:
                 with cls._lock:
                     cls._cancelling[thread.id] = time.time()
+                    cls._cancelling_pid[thread.id] = proc.pid
                 cls._schedule_kill_escalation(thread.id, proc)
 
         # B55: 再起動を跨いで生きている run は _active_procs に居ないので別途止める。
@@ -1389,7 +1406,7 @@ class ReplyDispatcher:
                 with cls._lock:
                     if cls._adopted.get(thread.id) == adopted:
                         cls._adopted.pop(thread.id, None)
-                    cls._cancelling.pop(thread.id, None)
+                    cls._clear_cancelling(thread.id, adopted)
                 if cls._store is not None:
                     try:
                         cls._store.delete_active_run_if_pid(thread.id, adopted)
@@ -1420,6 +1437,7 @@ class ReplyDispatcher:
                 if adopted_termed and not already:
                     with cls._lock:
                         cls._cancelling[thread.id] = time.time()
+                        cls._cancelling_pid[thread.id] = adopted
                     # B77: adopted run は reaper が無いので、SIGTERM を無視されると
                     # スレッドが永久に running のまま（reply 409・キュー停止）。猶予後に SIGKILL。
                     cls._schedule_adopted_kill(
@@ -1696,11 +1714,14 @@ class ReplyDispatcher:
                             # 通常経路: このスレッドの最新 run はこの run
                             cls._last_runs[thread.id] = record
                             cls._runs.pop(thread.id, None)
-                            cls._cancelling.pop(thread.id, None)
+                            cls._clear_cancelling(thread.id, proc.pid)
                         else:
                             # 後から別の run が載っている。最新状態はそちらに任せ、
                             # この run は「終了 run」として履歴にだけ記録する。
                             # 直近1件（_last_runs）を古い run で巻き戻さない。
+                            # B100: 中断中フラグもこの run のものだけ消す。消し忘れると
+                            # 次の run の最初の cancel が即 SIGKILL になる。
+                            cls._clear_cancelling(thread.id, proc.pid)
                             if cls._last_runs.get(thread.id) is None:
                                 cls._last_runs[thread.id] = record
                     finished_run = record
@@ -1819,7 +1840,7 @@ class ReplyDispatcher:
             run = cls._runs.get(thread_id)
             finished_run: Optional[RunRecord] = None
             if run is not None and run.proc is proc:
-                cls._cancelling.pop(thread_id, None)
+                cls._clear_cancelling(thread_id, proc.pid)
                 run.finished_at = rec.get("exited_at") or time.time()
                 run.exit_code = rec.get("exit_code")
                 cls._last_runs[thread_id] = run
