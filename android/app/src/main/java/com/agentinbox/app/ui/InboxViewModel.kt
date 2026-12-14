@@ -545,6 +545,22 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         loadBridgeHealth()
     }
 
+    /**
+     * 新規セッション画面から「戻る」＝入力をキャンセルして一覧へ戻る。
+     * 下書き・添付を破棄し、永続化済みの下書きも消す（開き直しても残らない）。
+     */
+    fun cancelNewSession() {
+        _uiState.update {
+            it.copy(
+                drafts = it.drafts - NEW_SESSION_THREAD_ID,
+                draftAttachments = it.draftAttachments - NEW_SESSION_THREAD_ID
+            )
+        }
+        draftSaveJob?.cancel()
+        viewModelScope.launch { runCatching { store.saveDrafts(_uiState.value.drafts) } }
+        selectThread(null)
+    }
+
     fun createNewSession(
         agent: String,
         prompt: String,

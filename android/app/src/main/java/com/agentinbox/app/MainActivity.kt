@@ -243,6 +243,7 @@ class MainActivity : ComponentActivity() {
                             onLoadOlderMessages = { viewModel.loadOlderMessages() },
                             onLoadModels = { viewModel.loadModels(it) },
                             onOpenNewSession = { viewModel.openNewSession() },
+                            onCancelNewSession = { viewModel.cancelNewSession() },
                             onCreateSession = { agent, prompt, ws, model, ctxLen, reasoning, execPolicy, clearDraft ->
                                 viewModel.createNewSession(agent, prompt, ws, model, ctxLen, reasoning, execPolicy, clearDraft)
                             },

@@ -47,6 +47,9 @@
     <string name="cancel">キャンセル</string>
     <string name="new_session">新規セッション</string>
     <string name="new_session_prompt_hint">最初のメッセージを入力…</string>
+    <string name="new_session_discard_title">新規セッションを破棄しますか？</string>
+    <string name="new_session_discard_message">入力中のプロンプトと添付ファイルは破棄されます。</string>
+    <string name="discard">破棄</string>
     <string name="exec_policy_label">実行権限</string>
     <string name="exec_policy_yolo">全権限</string>
     <string name="exec_policy_standard">標準</string>

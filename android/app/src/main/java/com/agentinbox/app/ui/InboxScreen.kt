@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -187,6 +188,7 @@ fun InboxScreen(
     onClearSearchHistory: () -> Unit = {},
     onFilterChange: (InboxFilter) -> Unit,
     onSelectThread: (String?) -> Unit,
+    onCancelNewSession: () -> Unit = {},
     onSelectPreviousSession: () -> Unit,
     onSelectNextSession: () -> Unit,
     onToggleStar: (ThreadSummary) -> Unit,
@@ -260,6 +262,43 @@ fun InboxScreen(
 
     var showSidebar by rememberSaveable { mutableStateOf(true) }
     var showDisconnectDialog by remember { mutableStateOf(false) }
+    var showDiscardNewSessionDialog by remember { mutableStateOf(false) }
+
+    // 「戻る」＝新規セッション画面なら入力をキャンセルして一覧へ、スレッド詳細なら一覧へ。
+    // 入力済み（本文か添付あり）の時だけ破棄確認を挟む。アプリ終了まで行かせない。
+    val handleBack: () -> Unit = {
+        when {
+            state.selectedThreadId == NEW_SESSION_THREAD_ID -> {
+                val hasPendingInput = state.drafts[NEW_SESSION_THREAD_ID].orEmpty().isNotBlank() ||
+                    state.pendingAttachmentsFor(NEW_SESSION_THREAD_ID).isNotEmpty()
+                if (hasPendingInput) showDiscardNewSessionDialog = true else onCancelNewSession()
+            }
+            state.selectedThreadId != null -> onSelectThread(null)
+        }
+    }
+    BackHandler(enabled = state.selectedThreadId != null, onBack = handleBack)
+
+    if (showDiscardNewSessionDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardNewSessionDialog = false },
+            title = { Text(stringResource(R.string.new_session_discard_title)) },
+            text = { Text(stringResource(R.string.new_session_discard_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardNewSessionDialog = false
+                    onCancelNewSession()
+                }) {
+                    Text(stringResource(R.string.discard))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardNewSessionDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
 
     if (showDisconnectDialog) {
         AlertDialog(
@@ -328,7 +367,7 @@ fun InboxScreen(
                                 )
                             }
                         } else if (state.selectedThreadId != null) {
-                            IconButton(onClick = { onSelectThread(null) }) {
+                            IconButton(onClick = handleBack) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                             }
                         }

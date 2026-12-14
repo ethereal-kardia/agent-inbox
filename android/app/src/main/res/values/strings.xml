@@ -47,6 +47,9 @@
     <string name="cancel">Cancel</string>
     <string name="new_session">New Session</string>
     <string name="new_session_prompt_hint">Enter your first prompt…</string>
+    <string name="new_session_discard_title">Discard new session?</string>
+    <string name="new_session_discard_message">Your prompt and attachments will be discarded.</string>
+    <string name="discard">Discard</string>
     <string name="exec_policy_label">Permissions</string>
     <string name="exec_policy_yolo">Full</string>
     <string name="exec_policy_standard">Standard</string>
