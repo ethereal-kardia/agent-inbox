@@ -512,20 +512,15 @@ def _load_thread_flags(enabled: set) -> list[dict]:
     各アダプタの `list_thread_flags()` は WHERE だけ同じで、本文を読まない。
     """
     flags: list[dict] = []
-    # B134: アダプタは呼び出しごとに新しい dict を作るので、`{**f, "agent": ...}` の
-    # コピーを作らずに書き込む（実DB 2763行で 1リクエストあたり約 0.4ms 節約）。
+    # B138: 各アダプタの一覧は DB 版つきでメモ化した dict を共有して返すので、
+    # ここで `f["agent"] = ...` と書き換えず（agent はアダプタ側で載せている）、
+    # 読み取り専用のまま連結する。
     if "hermes" in enabled:
-        for f in HermesAdapter.list_thread_flags():
-            f["agent"] = "hermes"
-            flags.append(f)
+        flags.extend(HermesAdapter.list_thread_flags())
     if "agy" in enabled:
-        for f in AgyAdapter.list_thread_flags():
-            f["agent"] = "agy"
-            flags.append(f)
+        flags.extend(AgyAdapter.list_thread_flags())
     if "opencode" in enabled:
-        for f in OpenCodeAdapter.list_thread_flags():
-            f["agent"] = "opencode"
-            flags.append(f)
+        flags.extend(OpenCodeAdapter.list_thread_flags())
     return flags
 
 

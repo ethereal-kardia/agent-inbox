@@ -187,6 +187,50 @@ def clear_row_cache() -> None:
     with _ROW_CACHE_LOCK:
         _ROW_CACHE.clear()
     clear_thread_cache()
+    clear_flag_cache()
+
+
+# --- B138: /stats・/labels 用の軽量一覧（id＋フラグ）も DB 版が同じ間は作り直さない ---
+#
+# B128 で SQL の結果行は DB 版つきでメモ化したが、行 → dict（実DB 2768件）の変換は
+# /stats と /labels が呼ばれるたびにやり直していた（実DBコピー実測内訳:
+# hermes 0.70ms / agy 0.40ms / opencode 0.04ms ＋ agent 付け替え 0.23ms ＝ 約1.37ms/回）。
+# アプリは20秒周期で /threads・/stats・/labels を叩くので、DBが変わっていない回は
+# 同じ dict 列を作り直しているだけだった。
+#
+# 時間依存なのは hermes の status（未終了かつ直近120秒に動きがあれば running）だけ。
+# キャッシュには「build 時に running だった行の (index, last_activity_at)」を一緒に持ち、
+# ヒット時はその行だけ now で再評価する（idle→running は DB 書き込みが無い限り起きない）。
+# 返す dict はキャッシュ本体と共有なので、呼び出し側は書き換えないこと（読み取り専用）。
+_FLAG_CACHE_LOCK = threading.Lock()
+# (key, db_path, version) -> (flags, [(index, last_activity_at), ...])
+_FLAG_CACHE: Dict[Tuple[object, ...], Tuple[list, list]] = {}
+_FLAG_CACHE_MAX_ENTRIES = 8
+
+
+def clear_flag_cache() -> None:
+    """軽量一覧（/stats・/labels 用）のメモ化を捨てる（テスト・DB差し替え用）。"""
+    with _FLAG_CACHE_LOCK:
+        _FLAG_CACHE.clear()
+
+
+def _put_flag_cache(key: Tuple[object, ...], flags: list, running: list) -> None:
+    with _FLAG_CACHE_LOCK:
+        if len(_FLAG_CACHE) >= _FLAG_CACHE_MAX_ENTRIES:
+            _FLAG_CACHE.clear()
+        _FLAG_CACHE[key] = (flags, running)
+
+
+def _cached_flag_dicts(key: Tuple[object, ...], db_path: str, version: Tuple, build) -> List[dict]:
+    """時間依存の無いアダプタの Flags 一覧を DB 版つきでメモ化する（B138）。"""
+    full_key = (key, db_path, version)
+    with _FLAG_CACHE_LOCK:
+        hit = _FLAG_CACHE.get(full_key)
+    if hit is not None:
+        return list(hit[0])
+    flags = build()
+    _put_flag_cache(full_key, flags, [])
+    return list(flags)
 
 
 # --- B130: 組み立て済み ThreadSummary も DB 版が同じ間は使い回す -------------------
@@ -451,6 +495,9 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
+        # B138: 版はクエリの前に読む（後で読むと、クエリ後に書き込みが入った時に
+        # 古い行を新しい版のキャッシュへ固定してしまう）。
+        version = _db_version(db_path)
         rows = _cached_rows(
             ("hermes:list_thread_flags",),
             db_path,
@@ -466,23 +513,47 @@ class HermesAdapter:
             """,
         )
 
+        full_key = (("hermes:list_thread_flags:built",), db_path, version)
+        with _FLAG_CACHE_LOCK:
+            hit = _FLAG_CACHE.get(full_key)
+        if hit is not None:
+            flags, running = hit
+            now = time.time()
+            expired = [idx for idx, last_act in running if (now - float(last_act)) >= 120]
+            if not expired:
+                return list(flags)
+            # 120秒窓を外れた行だけ status を idle に落とす（共有 dict は書き換えない）
+            expired_set = set(expired)
+            updated = [
+                ({**f, "status": "idle"} if i in expired_set else f)
+                for i, f in enumerate(flags)
+            ]
+            still_running = [(i, la) for i, la in running if i not in expired_set]
+            _put_flag_cache(full_key, updated, still_running)
+            return list(updated)
+
         now = time.time()
-        flags: List[dict] = []
+        flags = []
+        running = []
         for row in rows:
             last_act = row["last_activity_at"]
-            running = (
+            is_running = (
                 row["ended_at"] is None
                 and last_act is not None
                 and (now - float(last_act)) < 120
             )
+            if is_running:
+                running.append((len(flags), last_act))
             flags.append({
                 "id": f"hermes:{row['id']}",
+                "agent": "hermes",
                 "archived": bool(row["archived"]),
                 "unread": row["last_read_at"] is None and row["has_visible"] is not None,
                 "starred": bool(row["pinned"]),
-                "status": "running" if running else "idle",
+                "status": "running" if is_running else "idle",
             })
-        return flags
+        _put_flag_cache(full_key, flags, running)
+        return list(flags)
 
     @staticmethod
     def get_thread(session_id: str) -> Optional[ThreadSummary]:
@@ -781,6 +852,7 @@ class AgyAdapter:
         )
         if not os.path.exists(db_path):
             return []
+        version = _db_version(db_path)
         rows = _cached_rows(
             ("agy:list_thread_flags",),
             db_path,
@@ -790,23 +862,28 @@ class AgyAdapter:
             WHERE COALESCE(parent_conversation_id, '') = ''
             """,
         )
-        flags: List[dict] = []
-        for row in rows:
-            raw_status = (row["status"] or "").upper()
-            if "ERROR" in raw_status:
-                mapped_status = "error"
-            elif raw_status == "CASCADE_RUN_STATUS_RUNNING" or row["not_fully_idle"] == 1:
-                mapped_status = "running"
-            else:
-                mapped_status = "idle"
-            flags.append({
-                "id": f"agy:{row['conversation_id']}",
-                "archived": False,
-                "unread": False,
-                "starred": False,
-                "status": mapped_status,
-            })
-        return flags
+
+        def _build() -> List[dict]:
+            flags: List[dict] = []
+            for row in rows:
+                raw_status = (row["status"] or "").upper()
+                if "ERROR" in raw_status:
+                    mapped_status = "error"
+                elif raw_status == "CASCADE_RUN_STATUS_RUNNING" or row["not_fully_idle"] == 1:
+                    mapped_status = "running"
+                else:
+                    mapped_status = "idle"
+                flags.append({
+                    "id": f"agy:{row['conversation_id']}",
+                    "agent": "agy",
+                    "archived": False,
+                    "unread": False,
+                    "starred": False,
+                    "status": mapped_status,
+                })
+            return flags
+
+        return _cached_flag_dicts(("agy:list_thread_flags:built",), db_path, version, _build)
 
     @staticmethod
     def get_messages(conversation_id: str) -> List[ThreadMessage]:
@@ -1132,6 +1209,7 @@ class OpenCodeAdapter:
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return []
+        version = _db_version(db_path)
         rows = _cached_rows(
             ("opencode:list_thread_flags",),
             db_path,
@@ -1144,16 +1222,21 @@ class OpenCodeAdapter:
             (OpenCodeAdapter.MAX_SESSIONS,),
             timeout=5.0,
         )
-        return [
-            {
-                "id": f"opencode:{row[0]}",
-                "archived": False,
-                "unread": False,
-                "starred": False,
-                "status": "idle",
-            }
-            for row in rows
-        ]
+
+        def _build() -> List[dict]:
+            return [
+                {
+                    "id": f"opencode:{row[0]}",
+                    "agent": "opencode",
+                    "archived": False,
+                    "unread": False,
+                    "starred": False,
+                    "status": "idle",
+                }
+                for row in rows
+            ]
+
+        return _cached_flag_dicts(("opencode:list_thread_flags:built",), db_path, version, _build)
 
     @staticmethod
     def get_thread(session_id: str) -> Optional[ThreadSummary]:

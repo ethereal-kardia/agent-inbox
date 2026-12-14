@@ -330,6 +330,7 @@ def test_opencode_list_thread_flags_matches_get_threads(tmp_path, monkeypatch):
     for thread_id, flag in flags.items():
         assert flag == {
             "id": thread_id,
+            "agent": "opencode",
             "archived": False,
             "unread": False,
             "starred": False,
