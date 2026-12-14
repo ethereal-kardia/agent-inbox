@@ -197,8 +197,10 @@ def test_real_db_table_created(tmp_path):
     assert cols[:4] == ["id", "thread_id", "message", "created_at"]
     # B74: 実行中 run のメタデータ列（adopted run の終了を通知として残すため）
     # B82: start_ticks は pid 再利用の検出用（pid + 起動時刻で run を同一視する）
+    # B111: query_file は対応付け前の作成 run を再起動後に照合するため
     assert active_cols == [
-        "thread_id", "pid", "started_at", "agent", "log_path", "cwd", "start_ticks"
+        "thread_id", "pid", "started_at", "agent", "log_path", "cwd", "start_ticks",
+        "query_file",
     ]
     assert store.count_run_queue_items() == 0
 

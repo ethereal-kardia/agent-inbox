@@ -117,6 +117,11 @@ class StateStore:
             for col in ("agent", "log_path", "cwd"):
                 if col not in ar_cols:
                     conn.execute(f"ALTER TABLE active_runs ADD COLUMN {col} TEXT")
+            # B111: 作成 run（POST /threads の初回プロンプト）は対応付く前はスレッドIDが
+            # 無いため `created:<pid>` の仮IDで永続化する。再起動後に「どのセッションを
+            # 作ろうとしていたか」を照合するため、CLIへ渡した一時クエリファイルを控える。
+            if "query_file" not in ar_cols:
+                conn.execute("ALTER TABLE active_runs ADD COLUMN query_file TEXT")
             # B82: pid 再利用を検出するためのプロセス起動時刻（/proc/<pid>/stat の starttime）。
             # pid だけでは「再起動前の run」と「その pid を再利用した別プロセス」を区別できない。
             if "start_ticks" not in ar_cols:
@@ -410,12 +415,13 @@ class StateStore:
         log_path: str | None = None,
         cwd: str | None = None,
         start_ticks: int | None = None,
+        query_file: str | None = None,
     ) -> None:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO active_runs "
-                "(thread_id, pid, started_at, agent, log_path, cwd, start_ticks) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(thread_id, pid, started_at, agent, log_path, cwd, start_ticks, query_file) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     thread_id,
                     int(pid),
@@ -424,6 +430,7 @@ class StateStore:
                     log_path,
                     cwd,
                     int(start_ticks) if start_ticks is not None else None,
+                    query_file,
                 ),
             )
 
@@ -438,7 +445,8 @@ class StateStore:
     def list_active_runs(self) -> list[dict]:
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(
-                "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks FROM active_runs"
+                "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks, query_file "
+                "FROM active_runs"
             ).fetchall()
         return [
             {
@@ -449,8 +457,9 @@ class StateStore:
                 "log_path": log_path,
                 "cwd": cwd,
                 "start_ticks": start_ticks,
+                "query_file": query_file,
             }
-            for tid, pid, started_at, agent, log_path, cwd, start_ticks in rows
+            for tid, pid, started_at, agent, log_path, cwd, start_ticks, query_file in rows
         ]
 
     def get_active_run(self, thread_id: str, pid: int | None = None) -> dict | None:
@@ -459,13 +468,13 @@ class StateStore:
             conn.row_factory = sqlite3.Row
             if pid is None:
                 row = conn.execute(
-                    "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks "
+                    "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks, query_file "
                     "FROM active_runs WHERE thread_id = ?",
                     (thread_id,),
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks "
+                    "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks, query_file "
                     "FROM active_runs WHERE thread_id = ? AND pid = ?",
                     (thread_id, int(pid)),
                 ).fetchone()
