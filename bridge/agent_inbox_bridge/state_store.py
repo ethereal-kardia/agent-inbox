@@ -88,6 +88,25 @@ class ProductionStateDbInTestsError(RuntimeError):
     """pytest 配下で本番DB（bridge/bridge_state.db）を開こうとした時のエラー。"""
 
 
+# --- B135: スキーマ初期化を DB ファイルごとに1回だけにする -------------------
+# StateStore() はリクエストごとに作られ（認証・ハンドラ・pending 判定で2〜3回）、
+# そのたびに CREATE TABLE IF NOT EXISTS ×7＋PRAGMA/ALTER 判定＋jwt_secret 参照を
+# 走らせていた（実測 1回 0.30ms）。結果は同じなので、DB ファイルの (dev, ino) を
+# キーに「このプロセスで初期化済みか」だけ覚えて2回目以降を省く。
+# ファイルが作り直されると inode が変わる → 初期化し直す（新規DB・削除後の再作成）。
+_SCHEMA_INIT_LOCK = threading.Lock()
+_SCHEMA_INITIALIZED: set = set()
+
+
+def _schema_state_key(db_path: str):
+    """スキーマ初期化のキャッシュキー（ファイルの同一性）。未作成なら None。"""
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    return (os.path.realpath(db_path), st.st_dev, st.st_ino)
+
+
 class StateStore:
     def __init__(self, db_path: str = None):
         if db_path is None:
@@ -109,6 +128,17 @@ class StateStore:
                 )
         self.db_path = db_path
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        with _SCHEMA_INIT_LOCK:
+            schema_key = _schema_state_key(db_path)
+            if schema_key is not None and schema_key in _SCHEMA_INITIALIZED:
+                return
+            self._initialize_schema()
+            new_key = _schema_state_key(db_path)
+            if new_key is not None:
+                _SCHEMA_INITIALIZED.add(new_key)
+
+    def _initialize_schema(self) -> None:
+        """テーブル・列・jwt_secret をこの DB ファイルに1回だけ作る（B135）。"""
         with sqlite3.connect(self.db_path) as conn:
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS config (
