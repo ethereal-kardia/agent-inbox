@@ -352,6 +352,15 @@
   直後の実 cancel でも同値のまま）。シグナルを実際に送った時（proc / adopted / pgrep）だけ書く。
   pytest 3件（`test_cancel_idle_no_write.py`）＋隔離 :8766 E2E。
 
+- [x] **B104 (bridge) spawn した run の SIGKILL escalation が無検証だった（継続モードで発見・テスト追加・N2）**:
+  `cancel()` の escalation は adopted run 側だけがテストされていて、spawn した run の
+  `_schedule_kill_escalation()`（猶予後 `killpg(SIGKILL)`）は*一度も実行されていなかった*
+  （実測: 全366テスト coverage で当該 killpg 行が missing）。この分岐を無効化しても既存の
+  cancel/rewind 19テストは全 pass（＝壊れても気づけない）。SIGTERM を無視する偽 hermes で
+  「1回目の cancel → 猶予後 SIGKILL → active_runs 行が消える → 終了 run が履歴に残る（通知の根拠）
+  → 以後の reply/キューが 409 で詰まらない」を3件で固定。reply/queue のバイナリ不在 503 も2件追加。
+  `test_cancel_escalation_spawned.py` / `test_reply_queue_error_paths.py` 新規6件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
