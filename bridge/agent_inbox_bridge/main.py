@@ -94,6 +94,7 @@ from .search_index import (
     apply_body_snippets,
     get_agy_search_index,
     normalize_text,
+    normalized_thread_meta_fields,
     parse_query_terms,
     search_thread_matches,
 )
@@ -344,7 +345,12 @@ def _validate_snooze_until(snooze_until: Optional[str]) -> None:
         )
 
 
-def apply_state_override(thread: ThreadSummary, state: Optional[dict]) -> ThreadSummary:
+def apply_state_override(
+    thread: ThreadSummary,
+    state: Optional[dict],
+    running_ids: Optional[set] = None,
+) -> ThreadSummary:
+    """state をスレッドに反映する。`running_ids` を渡すと実行中判定のロック取得を省く（B153）。"""
     updates = {}
     if state:
         for key in ("unread", "starred", "archived", "labels", "pinned", "exec_policy"):
@@ -360,9 +366,47 @@ def apply_state_override(thread: ThreadSummary, state: Optional[dict]) -> Thread
         snooze_until = state.get("snooze_until")
         if isinstance(snooze_until, str) and snooze_until.strip() and _is_snoozed(snooze_until):
             updates["snooze_until"] = snooze_until.strip()
-    if ReplyDispatcher.is_running(thread.id):
+    is_running = (
+        thread.id in running_ids
+        if running_ids is not None
+        else ReplyDispatcher.is_running(thread.id)
+    )
+    if is_running:
         updates["status"] = "running"
     return thread.model_copy(update=updates) if updates else thread
+
+
+def _effective_search_meta(thread: ThreadSummary, state: Optional[dict]) -> str:
+    """`apply_state_override` と同じ優先順位で検索メタ用フィールドだけ解決する（B153）。
+
+    検索の一致判定は title/custom_title/note/labels（状態で変わる）と不変な
+    snippet/workspace/agent にしか依存しない。`model_copy` せずに実効値で
+    `normalized_thread_meta_fields()` を呼ぶため、コピー前の生スレッドでも同じ結果になる。
+    """
+    title = thread.title
+    custom_title = thread.custom_title
+    note = thread.note
+    labels = thread.labels
+    if state:
+        ct = state.get("custom_title")
+        if isinstance(ct, str) and ct.strip():
+            custom_title = ct.strip()
+            title = ct.strip()
+        nv = state.get("note")
+        if isinstance(nv, str) and nv.strip():
+            note = nv.strip()
+        if state.get("labels") is not None:
+            labels = state["labels"]
+    return normalized_thread_meta_fields(
+        thread.id,
+        title,
+        custom_title,
+        note,
+        labels,
+        thread.snippet,
+        thread.workspace,
+        thread.agent,
+    )
 
 
 def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
@@ -1142,6 +1186,7 @@ def list_threads(
     store = get_state_store()
     enabled = set(get_enabled_agents())
     overrides = store.get_all_thread_states()
+    running_ids = ReplyDispatcher.running_thread_ids()
 
     # B125: フィルタ無し・アーカイブ込みの一覧（アプリの通常リフレッシュ）は
     # 各アダプタへ LIMIT を押し込み、1ページ分だけ読む。並び順は従来と同じ
@@ -1165,7 +1210,10 @@ def list_threads(
         page = offset + limit
         # B127: まず時刻だけでページに残る行を絞り、その行だけ ThreadSummary を組み立てる。
         limited = _load_page_threads(enabled, page)
-        items_all = [apply_state_override(t, overrides.get(t.id)) for t in limited]
+        items_all = [
+            apply_state_override(t, overrides.get(t.id), running_ids=running_ids)
+            for t in limited
+        ]
         items_all.sort(key=lambda t: (1 if t.pinned else 0, parse_epoch(t.updated_at)), reverse=True)
         # 件数は各アダプタの COUNT（本文を読まない軽量経路）で数える。
         # フィルタ無し・アーカイブ込みなので、全件数＝count_threads() の合計と一致する。
@@ -1189,12 +1237,31 @@ def list_threads(
     raw_threads = _load_raw_threads(enabled)
     # 紐付け（B83）が全列挙経路で状態を書くので、オーバーレイは列挙後に読み直す
     overrides = store.get_all_thread_states()
+
+    search_matches = None
+    if q:
+        # B153: q の一致判定は state 適用前のスレッドに実効メタ（状態で変わる
+        # title/custom_title/note/labels だけ解決）を渡して行い、一致した行だけ
+        # model_copy する。全件 is_running と全件コピーを廃止（意味は従来と同じ）。
+        candidate_matches = search_thread_matches(
+            raw_threads,
+            q,
+            enabled,
+            meta_norm={
+                t.id: _effective_search_meta(t, overrides.get(t.id))
+                for t in raw_threads
+            },
+        )
+        if candidate_matches.terms and candidate_matches.matched_ids is not None:
+            matched_ids = candidate_matches.matched_ids
+            raw_threads = [t for t in raw_threads if t.id in matched_ids]
+            search_matches = candidate_matches
+
     threads = [
-        apply_state_override(t, overrides.get(t.id))
+        apply_state_override(t, overrides.get(t.id), running_ids=running_ids)
         for t in raw_threads
     ]
 
-    search_matches = None
     if agent:
         threads = [t for t in threads if t.agent == agent]
     if status:
@@ -1205,13 +1272,6 @@ def list_threads(
     if label:
         target_label = label.strip()
         threads = [t for t in threads if target_label in (t.labels or [])]
-    if q:
-        # B129: 一致判定だけ先に済ませ、snippet は「実際に返すページ」だけで組み立てる
-        # （ヒット全件ぶんの抽出は捨てていた。実DB の `?q=the` で 1263 件→150 件）。
-        candidate_matches = search_thread_matches(threads, q, enabled)
-        if candidate_matches.terms:
-            threads = [t for t in threads if t.id in candidate_matches.matched_ids]
-            search_matches = candidate_matches
     if unread_only:
         threads = [t for t in threads if t.unread]
     if pinned_only:
@@ -1235,7 +1295,14 @@ def list_threads(
     if search_matches is not None:
         # B129: snippet（本文の抜粋）は返すページのぶんだけ組み立てる。
         items = apply_body_snippets(items, search_matches)
-    return ThreadListResponse(items=items, total=total, limit=limit, offset=offset)
+    # B153: 検索一覧（?q=）も LIMIT 押し込み経路・詳細と同じ _json_response を通す。
+    # 以前はモデルを直接返していて FastAPI の再シリアライズと毎回の gzip 圧縮を
+    # 払っていた（実DBコピー実測: ?q=the 12.6ms）。本文の内容は一切変えない。
+    # request が無い直接呼び出し（単体テスト等）は従来どおりモデルを返す。
+    response = ThreadListResponse(items=items, total=total, limit=limit, offset=offset)
+    if request is None:
+        return response
+    return _json_response(response, request)
 
 
 @app.get("/api/v1/threads/stale", response_model=StaleThreadsResponse)

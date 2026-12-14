@@ -105,32 +105,60 @@ def clear_search_presentation_cache() -> None:
         _SNIPPET_CACHE_CHARS = 0
 
 
-def normalized_thread_meta(thread: ThreadSummary) -> str:
-    """メタ検索用の正規化文字列（検索ヒット判定の入力）を返す（B151 キャッシュ付き）。"""
-    labels = thread.labels or []
+def normalized_thread_meta_fields(
+    thread_id: str,
+    title: str,
+    custom_title: Optional[str],
+    note: Optional[str],
+    labels: Optional[List[str]],
+    snippet: str,
+    workspace: Optional[str],
+    agent: str,
+) -> str:
+    """ぴったりの8フィールドからメタ検索用の正規化文字列を返す（B151/B153）。
+
+    B153: `GET /threads?q=` は 2784 件すべてを state 反映のため `model_copy` してから
+    検索メタを作っていた。状態で変わるのは title/custom_title/note/labels だけなので、
+    コピーせずに実効フィールドで同じキー・同じ文字列を作れるよう、キー生成を分離した。
+    """
+    labels = labels or []
     key = (
-        thread.id,
-        thread.title,
-        thread.custom_title,
-        thread.note,
+        thread_id,
+        title,
+        custom_title,
+        note,
         tuple(labels),
-        thread.snippet,
-        thread.workspace,
-        thread.agent,
+        snippet,
+        workspace,
+        agent,
     )
     cached = _META_NORM_CACHE.get(key)
     if cached is not None:
         return cached
     labels_str = " ".join(labels)
     value = normalize_text(
-        f"{thread.title} {thread.custom_title or ''} {thread.note or ''} "
-        f"{labels_str} {thread.snippet} {thread.workspace} {thread.agent}"
+        f"{title} {custom_title or ''} {note or ''} "
+        f"{labels_str} {snippet} {workspace} {agent}"
     )
     with _META_NORM_CACHE_LOCK:
         if len(_META_NORM_CACHE) >= _META_NORM_CACHE_MAX_ENTRIES:
             _META_NORM_CACHE.clear()
         _META_NORM_CACHE[key] = value
     return value
+
+
+def normalized_thread_meta(thread: ThreadSummary) -> str:
+    """メタ検索用の正規化文字列（検索ヒット判定の入力）を返す（B151 キャッシュ付き）。"""
+    return normalized_thread_meta_fields(
+        thread.id,
+        thread.title,
+        thread.custom_title,
+        thread.note,
+        thread.labels,
+        thread.snippet,
+        thread.workspace,
+        thread.agent,
+    )
 
 
 def parse_query_terms(q: str) -> List[str]:
@@ -585,20 +613,29 @@ class AgySearchIndex:
         return docs
     
     def _scan_transcripts(self, brain_dir: str) -> Dict[str, Tuple[float, int]]:
-        """brain_dir 直下の会話ディレクトリを1パスで舐め、transcript の (mtime, size) を返す。"""
+        """brain_dir 直下の会話ディレクトリを1パスで舐め、transcript の (mtime, size) を返す。
+
+        B153: `?q=` のたびに走る 654 会話の stat が検索最大の単一コスト（実測 2.3ms）。
+        brain_dir を dir_fd で開き、相対パス + join を使わずに stat する（実測 1.3ms）。
+        検出条件（mtime と size）・対象ファイルは従来どおり。
+        """
         scans: Dict[str, Tuple[float, int]] = {}
-        with os.scandir(brain_dir) as it:
-            for entry in it:
-                try:
-                    if not entry.is_dir():
+        dir_fd = os.open(brain_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with os.scandir(dir_fd) as it:
+                for entry in it:
+                    try:
+                        if not entry.is_dir():
+                            continue
+                        st = os.stat(
+                            entry.name + "/.system_generated/logs/transcript.jsonl",
+                            dir_fd=dir_fd,
+                        )
+                    except OSError:
                         continue
-                    transcript_path = os.path.join(
-                        entry.path, ".system_generated", "logs", "transcript.jsonl"
-                    )
-                    st = os.stat(transcript_path)
-                except OSError:
-                    continue
-                scans[entry.name] = (st.st_mtime, st.st_size)
+                    scans[entry.name] = (st.st_mtime, st.st_size)
+        finally:
+            os.close(dir_fd)
         return scans
 
     def sync(self, brain_dir: Optional[str] = None) -> Dict[str, int]:
@@ -957,6 +994,7 @@ def search_thread_matches(
     q: str,
     enabled_agents: Set[str],
     agy_index: Optional[AgySearchIndex] = None,
+    meta_norm: Optional[Dict[str, str]] = None,
 ) -> ThreadSearchMatches:
     """どのスレッドが q に一致するかだけを求める（本文 snippet は作らない）。
 
@@ -969,7 +1007,8 @@ def search_thread_matches(
         return ThreadSearchMatches([], None, {})
 
     # Normalize metadata (B151: content-keyed cache; see normalized_thread_meta)
-    meta_norm = {t.id: normalized_thread_meta(t) for t in threads}
+    if meta_norm is None:
+        meta_norm = {t.id: normalized_thread_meta(t) for t in threads}
 
     # Sync Agy index once per query (B144: 初回タームの本文検索ワーカーで並行に走らせる)
     active_agy_index = None
