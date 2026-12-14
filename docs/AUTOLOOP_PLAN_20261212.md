@@ -496,6 +496,16 @@
   基準を bridge の `finished_at` から作る純関数（`maxFinishedAt` / `offlineBaseline`）に統一し、
   取れない時は `baselineSet=false` で次の観測に基準合わせを任せる。JUnit 6件追加。
 
+- [x] **B124 (bridge・テスト追加) 並列 enqueue で「積んだ指示が消えない・二重に走らない」不変条件が無テスト（継続モードで発見・N2）**:
+  `RunQueue` は `_thread_lock` と pump 内の原子的 pop（B76）で直列化されているが、既存の queue テストは
+  逐次1〜2件のみ（test_queue.py 6本・test_queue_cancel_claim.py 3本）で、アプリの連打・リトライ・
+  複数端末同時投入を固定するテストは **0本**だった。手動E2E（隔離 :8766 + 偽 hermes、3ms間隔で
+  60件並列 POST /queue）では 202×60・dispatch 60/60・run_queue 0行・重複0 と健全だったが、
+  この不変条件はコードを1行壊しても検出できない状態（B104/B118 と同じ穴）。
+  `test_queue_concurrent_enqueue.py` を新規3件追加: 24本並列 enqueue の永続化/再起動復元、
+  8本並列 pump の直列化（同一スレッドで in_flight が 1 を超えない）、実行中に積んだ24件の drain が
+  ちょうど1回ずつ走ること。pump の thread lock を外す mutation で2本目が fail（in_flight=14）することを確認済み。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
