@@ -1,6 +1,6 @@
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Literal, Optional, Tuple
 
 import json
 import os
@@ -179,6 +179,96 @@ def clear_row_cache() -> None:
     """メモ化を捨てる（テスト・DB差し替え用）。"""
     with _ROW_CACHE_LOCK:
         _ROW_CACHE.clear()
+    clear_thread_cache()
+
+
+# --- B130: 組み立て済み ThreadSummary も DB 版が同じ間は使い回す -------------------
+#
+# B128 で「SQL の結果行」は DB 版つきでメモ化したが、行 → ThreadSummary の変換
+# （タイトルの組み立て・ISO 時刻化・pydantic 検証）は毎回やり直していた。
+# 検索（`?q=`）はフィルタが本文に依存するため LIMIT 押し込みが効かず全件列挙
+# （`_load_raw_threads`）を通るので、その 1 リクエストごとに
+# hermes 25.5ms / agy 11.2ms / opencode 51.1ms（opencode は `part` の JSON 集計 SQL も
+# 毎回実行）＝ 合計 90ms を払っていた（実DBコピー・2026-12-14 実測。`?q=the` 232ms のうち）。
+#
+# キャッシュは「行」ではなく「組み立て済みモデル」。時間依存なのは hermes の `status`
+# （未終了かつ直近120秒に動きがあれば running）だけなので、ヒット時は
+# `refresh`（行由来の入力から status を計算し直す関数）を通してから返す。
+# 他のフィールド（unread/archived/starred/本文抜粋/件数）は SQL 結果だけから決まり、
+# その SQL は DB 版が変われば必ず引き直される（＝応答内容は従来と一致）。
+_THREAD_CACHE_LOCK = threading.Lock()
+# key -> (summaries, refresh)
+_THREAD_CACHE: Dict[Tuple[object, ...], Tuple[list, Optional[Callable[[list], list]]]] = {}
+_THREAD_CACHE_MAX_ENTRIES = 8
+_THREAD_CACHE_MAX_ITEMS = 6000
+
+
+def clear_thread_cache() -> None:
+    """組み立て済み ThreadSummary のメモ化を捨てる（テスト・DB差し替え用）。"""
+    with _THREAD_CACHE_LOCK:
+        _THREAD_CACHE.clear()
+
+
+def _cached_thread_summaries(key: Tuple[object, ...], db_path: str, build) -> List[ThreadSummary]:
+    """全件列挙の ThreadSummary を DB 版つきでメモ化して返す（B130）。
+
+    `build()` は `(summaries, refresh)` を返す。`refresh(summaries)` は現在時刻で
+    時間依存フィールドを作り直した新しいリストを返す（変更が無ければ同じリスト）。
+    呼び出し側には毎回リストのコピーを渡す（キャッシュ本体を呼び出し側の
+    追加・並べ替えから守る）。
+    """
+    full_key = (key, db_path, _db_version(db_path))
+    with _THREAD_CACHE_LOCK:
+        entry = _THREAD_CACHE.get(full_key)
+    if entry is not None:
+        summaries, refresh = entry
+        if refresh is not None:
+            new_summaries = refresh(summaries)
+            if new_summaries is not summaries:
+                with _THREAD_CACHE_LOCK:
+                    _THREAD_CACHE[full_key] = (new_summaries, refresh)
+                summaries = new_summaries
+        return list(summaries)
+
+    summaries, refresh = build()
+    if len(summaries) <= _THREAD_CACHE_MAX_ITEMS:
+        with _THREAD_CACHE_LOCK:
+            if len(_THREAD_CACHE) >= _THREAD_CACHE_MAX_ENTRIES:
+                _THREAD_CACHE.clear()
+            _THREAD_CACHE[full_key] = (summaries, refresh)
+    return list(summaries)
+
+
+def _hermes_thread_status(ended_at, last_activity_at, now: float) -> Literal["running", "idle"]:
+    """hermes の status: 未終了かつ直近120秒に動きがあれば running（B130 で切り出し）。"""
+    if ended_at is None and last_activity_at and (now - float(last_activity_at)) < 120:
+        return "running"
+    return "idle"
+
+
+def _build_hermes_threads(rows) -> tuple:
+    """全件列挙ぶんの ThreadSummary と「時間依存フィールドの作り直し関数」（B130）。
+
+    status だけが now 依存なので、キャッシュヒット時は行由来の入力
+    （ended_at, last_activity_at）から status を計算し直す。DB が変わらない間は
+    この入力も変わらないため、120秒のしきい値を跨いだ時だけ model_copy が走る。
+    """
+    now = time.time()
+    summaries = [_hermes_thread_from_row(row, now) for row in rows]
+    inputs = [(row["ended_at"], row["last_activity_at"]) for row in rows]
+
+    def refresh(cached: List[ThreadSummary]) -> List[ThreadSummary]:
+        current = time.time()
+        updated = None
+        for i, (ended_at, last_activity_at) in enumerate(inputs):
+            status = _hermes_thread_status(ended_at, last_activity_at, current)
+            if cached[i].status != status:
+                if updated is None:
+                    updated = list(cached)
+                updated[i] = cached[i].model_copy(update={"status": status})
+        return updated if updated is not None else cached
+
+    return summaries, refresh
 
 
 def _hermes_thread_from_row(row, now: float) -> ThreadSummary:
@@ -192,11 +282,7 @@ def _hermes_thread_from_row(row, now: float) -> ThreadSummary:
     )
     snippet = _clean_line(row["last_activity_description"] or row["last_msg"] or "", 120)
     last_act = row["last_activity_at"]
-    status = (
-        "running"
-        if (row["ended_at"] is None and last_act and (now - float(last_act)) < 120)
-        else "idle"
-    )
+    status = _hermes_thread_status(row["ended_at"], last_act, now)
     msg_count = int(row["visible_message_count"] or 0)
     unread = (row["last_read_at"] is None) and (msg_count > 0)
     return ThreadSummary(
@@ -295,6 +381,14 @@ class HermesAdapter:
             )
 
         now = time.time()
+        if ids is None and limit is None:
+            # B130: 全件列挙は DB 版が同じ間、組み立て済みモデルを使い回す
+            # （検索 `?q=` 等の全列挙経路が毎回 1356 件ぶんの変換を払っていた）。
+            return _cached_thread_summaries(
+                ("hermes:threads",),
+                db_path,
+                lambda: _build_hermes_threads(rows),
+            )
         return [_hermes_thread_from_row(row, now) for row in rows]
 
     @staticmethod
@@ -539,11 +633,23 @@ class AgyAdapter:
 
         `ids`（conversation_id の列）を渡すと、その会話だけを引く（B127 のページ組み立て用）。
         """
-        db_path = os.path.expanduser(
-            os.environ.get("AGY_SUMMARIES_DB", "~/.gemini/antigravity-cli/conversation_summaries.db")
-        )
+        db_path = AgyAdapter._summaries_db_path()
         if not os.path.exists(db_path):
             return []
+        if ids is None and limit is None:
+            # B130: 全件列挙は DB 版が同じ間、組み立て済みモデルを使い回す
+            # （agy の status は行の status 列から決まり now に依存しない）。
+            return _cached_thread_summaries(
+                ("agy:threads",),
+                db_path,
+                lambda: (AgyAdapter._get_threads_uncached(db_path, None, None), None),
+            )
+        return AgyAdapter._get_threads_uncached(db_path, limit, ids)
+
+    @staticmethod
+    def _get_threads_uncached(
+        db_path: str, limit: Optional[int], ids: Optional[List[str]]
+    ) -> List[ThreadSummary]:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
@@ -619,7 +725,6 @@ class AgyAdapter:
                 )
             )
         return threads
-
     @staticmethod
     def count_threads() -> int:
         """会話一覧の件数だけを数える（`get_threads()` と同じ WHERE・同じ行数）。
@@ -917,6 +1022,21 @@ class OpenCodeAdapter:
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return []
+        if ids is None and limit is None:
+            # B130: 全件列挙は DB 版が同じ間、組み立て済みモデルを使い回す。
+            # opencode は `_threads_from_rows` が `message` の GROUP BY と
+            # `part` の JSON 集計 SQL を毎回投げるため 1 回 51ms かかっていた（実測）。
+            return _cached_thread_summaries(
+                ("opencode:threads",),
+                db_path,
+                lambda: (OpenCodeAdapter._get_threads_uncached(db_path, None, None), None),
+            )
+        return OpenCodeAdapter._get_threads_uncached(db_path, limit, ids)
+
+    @staticmethod
+    def _get_threads_uncached(
+        db_path: str, limit: Optional[int], ids: Optional[List[str]]
+    ) -> List[ThreadSummary]:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
