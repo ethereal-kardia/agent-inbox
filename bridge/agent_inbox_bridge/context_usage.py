@@ -32,13 +32,12 @@ def estimate_tokens(text: Optional[str]) -> int:
     """
     if not text:
         return 0
-    ascii_chars = 0
-    wide_chars = 0
-    for ch in text:
-        if ord(ch) < 128:
-            ascii_chars += 1
-        else:
-            wide_chars += 1
+    # B136: 1文字ずつ ord() を回すと /context の長文（約78万文字）で35msかかる。
+    # ASCII 判定と非ASCII文字数の計数は C 実装で一括に行い、結果は従来の式と同値。
+    if text.isascii():
+        return (len(text) + 3) // 4
+    ascii_chars = len(text.encode("ascii", "ignore"))
+    wide_chars = len(text) - ascii_chars
     return (ascii_chars + 3) // 4 + wide_chars
 
 
