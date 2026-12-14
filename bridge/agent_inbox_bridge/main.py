@@ -512,12 +512,20 @@ def _load_thread_flags(enabled: set) -> list[dict]:
     各アダプタの `list_thread_flags()` は WHERE だけ同じで、本文を読まない。
     """
     flags: list[dict] = []
+    # B134: アダプタは呼び出しごとに新しい dict を作るので、`{**f, "agent": ...}` の
+    # コピーを作らずに書き込む（実DB 2763行で 1リクエストあたり約 0.4ms 節約）。
     if "hermes" in enabled:
-        flags.extend({**f, "agent": "hermes"} for f in HermesAdapter.list_thread_flags())
+        for f in HermesAdapter.list_thread_flags():
+            f["agent"] = "hermes"
+            flags.append(f)
     if "agy" in enabled:
-        flags.extend({**f, "agent": "agy"} for f in AgyAdapter.list_thread_flags())
+        for f in AgyAdapter.list_thread_flags():
+            f["agent"] = "agy"
+            flags.append(f)
     if "opencode" in enabled:
-        flags.extend({**f, "agent": "opencode"} for f in OpenCodeAdapter.list_thread_flags())
+        for f in OpenCodeAdapter.list_thread_flags():
+            f["agent"] = "opencode"
+            flags.append(f)
     return flags
 
 
@@ -1895,9 +1903,14 @@ def list_labels(include_archived: bool = False, _auth=Depends(authenticate_user)
     counts: dict[str, int] = {}
     for row in _load_thread_flags(enabled):
         state = overrides.get(row["id"])
+        if state is None:
+            # B134: ラベルは `thread_states` のオーバーレイにしか無いので、
+            # 状態行の無いスレッド（実DBで 2406/2763）は数えても 0 件。
+            # `_effective_flag`/`labels` の解決を丸ごと省く。
+            continue
         if not include_archived and _effective_flag(state, "archived", row["archived"]):
             continue
-        labels = (state or {}).get("labels") or []
+        labels = state.get("labels") or []
         if not isinstance(labels, list):
             continue
         for lbl in labels:
@@ -1949,6 +1962,10 @@ def get_thread_stats(_auth=Depends(authenticate_user)):
     # 組み立てない軽量経路を使う。数え方は apply_state_override() と同じ優先順位:
     # 「state の値が None でなければそれ、無ければアダプタの生値」。
     overrides = store.get_all_thread_states()
+    # B134: 実行中判定は 2763 行ぶん `is_running()` を呼ばずに、run を持ち得る
+    # スレッド（_active_procs/_adopted のキー）だけを1回で解決する。
+    # 終了した adopted run の記録・掃除は is_running() 側の副作用として残る。
+    running_ids = ReplyDispatcher.running_thread_ids()
 
     total = 0
     active = 0
@@ -1965,6 +1982,21 @@ def get_thread_stats(_auth=Depends(authenticate_user)):
         state = overrides.get(thread_id)
         total += 1
         by_agent[row["agent"]] = by_agent.get(row["agent"], 0) + 1
+        if state is None:
+            # B134: 状態行の無いスレッド（実DBで 2406/2763）は上書きが起きないので、
+            # `_effective_flag()` を経由せず生値をそのまま数える（1行あたりの
+            # 関数呼び出しを最大7回減らす）。
+            if row["archived"]:
+                archived += 1
+                continue
+            active += 1
+            if row["unread"]:
+                unread += 1
+            if row["starred"]:
+                starred += 1
+            if row["status"] == "running" or thread_id in running_ids:
+                running += 1
+            continue
         if _effective_flag(state, "archived", row["archived"]):
             archived += 1
             continue
@@ -1975,9 +2007,9 @@ def get_thread_stats(_auth=Depends(authenticate_user)):
             pinned += 1
         if _effective_flag(state, "starred", row["starred"]):
             starred += 1
-        if row["status"] == "running" or ReplyDispatcher.is_running(thread_id):
+        if row["status"] == "running" or thread_id in running_ids:
             running += 1
-        snooze_until = state.get("snooze_until") if state else None
+        snooze_until = state.get("snooze_until")
         if _is_snoozed(snooze_until if isinstance(snooze_until, str) else None):
             snoozed += 1
 

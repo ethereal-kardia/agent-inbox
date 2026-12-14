@@ -2011,6 +2011,22 @@ class ReplyDispatcher:
         return False
 
     @classmethod
+    def running_thread_ids(cls) -> set:
+        """実行中スレッドの集合（`is_running()` を全スレッド分呼ばずに済ませる）。
+
+        B134: `GET /stats` は 2763 スレッドを1行ずつ `is_running(thread_id)` で
+        確認していた（1リクエストで 2763 回のロック取得＋dict 参照。実測
+        in-process /stats 4.28ms のうち約 0.9ms）。実際に run を持ち得るのは
+        `_active_procs` / `_adopted` に載っているスレッドだけなので、その
+        キー集合（通常 0〜数件）に対してだけ `is_running()` を呼ぶ。
+        終了済み proc の掃除・adopted run の終了記録といった副作用も
+        `is_running()` 側にそのまま残る（レース時の契約を変えない）。
+        """
+        with cls._lock:
+            candidates = set(cls._active_procs) | set(cls._adopted)
+        return {tid for tid in candidates if cls.is_running(tid)}
+
+    @classmethod
     def wait_until_stopped(cls, thread_id: str, timeout: Optional[float] = None) -> bool:
         """スレッドの run が実際に終了するまで待つ（終了したら True）。
 
