@@ -452,6 +452,15 @@
   `runsToNotify` が3件）。`shouldRebaselineOnEnable` でOFF→ONの遷移だけを検出し、ワーカー再開前に
   watermarkを今へ進める（起動直後の初回emitは対象外）。JUnit 4件追加。
 
+- [x] **B118 (bridge・テスト) cancel escalation のテストが reaper の書き込みとレースして27%で落ちる（継続モードで発見・テスト修正）**:
+  `test_first_cancel_escalates_spawned_run_ignoring_sigterm` が「`is_running()` が False になった直後」に
+  `store.list_active_runs() == []` を assert していたが、`is_running()` は `proc.poll()` が終了を返した時点で
+  False になるだけで、reaper はその後で finished_run / history を書き最後に active_runs 行を消す
+  （実測: 単体15回中4回・20回中2回 fail、失敗時の行は 8.5〜9.6ms 後に消え history は 1 件＝データ欠損ではなく
+  テストの同期不足。B117 の full pytest でも同テストが1件 flake していた）。`_wait_until` で
+  「active_runs 行が消える」不変条件を猶予つきで待ち、あわせて history がこの pid ちょうど1件・exit_code=-9 を固定。
+  修正後 **40回連続 0 fail**／`test_cancel_escalation_spawned.py` 10回連続 0 fail／full pytest **403 passed**。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

@@ -112,6 +112,15 @@ def _wait_dead(pid: int, timeout: float = 5.0):
     return None
 
 
+def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
 def _force_kill(pid: int) -> None:
     try:
         if _pid_alive(pid):
@@ -148,7 +157,15 @@ def test_first_cancel_escalates_spawned_run_ignoring_sigterm(tmp_path, monkeypat
         time.sleep(0.05)
     assert ReplyDispatcher.is_running(THREAD) is False
     assert THREAD not in ReplyDispatcher._active_procs
-    assert store.list_active_runs() == []
+    # is_running() は proc.poll() が終了を返した時点で False になる（B101 の adopted と違い
+    # spawn した run は reaper が記録する）。reaper はその後で finished_run / history を書き、
+    # 最後に active_runs 行を消すので、この assertion を直後に置くと reaper の sqlite 書き込みと
+    # レースして 20回中2回（修正前は 15回中4回）落ちていた（実測: 行は 8.5〜9.6ms 後に消える）。
+    # 検出したいのは「行が残り続ける」ことなので、猶予つきで不変条件を待つ。
+    assert _wait_until(lambda: store.list_active_runs() == [], timeout=5.0), store.list_active_runs()
+    history = store.list_finished_run_history(thread_id=THREAD)
+    assert [row["pid"] for row in history] == [pid], history
+    assert history[0]["exit_code"] == -signal.SIGKILL
 
 
 def test_escalated_run_is_recorded_for_completion_notification(tmp_path, monkeypatch):
