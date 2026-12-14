@@ -10,9 +10,42 @@ from .models import ThreadSummary
 from .state_store import default_state_db_path
 
 # Text normalization and snippet extraction
+#
+# B129: 検索の最大コストは「同じ本文・同じタイトルを毎クエリ NFKC 正規化し直す」こと。
+# 実DB 実測: `?q=the` 1リクエストで normalize_text 25,359 回 / 0.55s、うち
+# メッセージ本文 2MB を NFKC するだけで 85ms。
+# 正規化は純関数なので「入力文字列 -> 出力文字列」の辞書でメモ化してよい
+# （内容アドレスなので DB が変わっても古い値は返らない）。メモリは文字数予算で
+# 上限を切る（超過分はキャッシュせず毎回計算するだけ）。
+_NORM_CACHE: Dict[str, str] = {}
+_NORM_CACHE_CHARS = 0
+_NORM_CACHE_MAX_CHARS = 8_000_000
+_NORM_CACHE_MAX_ENTRIES = 20_000
+
+
+def clear_normalize_cache() -> None:
+    """メモ化を捨てる（テスト・DB差し替え用）。"""
+    global _NORM_CACHE_CHARS
+    _NORM_CACHE.clear()
+    _NORM_CACHE_CHARS = 0
+
+
 def normalize_text(text: str) -> str:
     """Normalize text using NFKC normalization and lowercase."""
-    return unicodedata.normalize("NFKC", text or "").lower()
+    global _NORM_CACHE_CHARS
+    if not text:
+        return ""
+    cached = _NORM_CACHE.get(text)
+    if cached is not None:
+        return cached
+    normalized = unicodedata.normalize("NFKC", text).lower()
+    if (
+        len(_NORM_CACHE) < _NORM_CACHE_MAX_ENTRIES
+        and _NORM_CACHE_CHARS + len(text) <= _NORM_CACHE_MAX_CHARS
+    ):
+        _NORM_CACHE[text] = normalized
+        _NORM_CACHE_CHARS += len(text)
+    return normalized
 
 def parse_query_terms(q: str) -> List[str]:
     """Parse query terms from text, removing duplicates while preserving order."""
@@ -457,25 +490,46 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
         )
     if not term or not os.path.exists(db_path):
         return {}
+    # B129: 従来は `part.data`（実DBで 17MB/2000行）を Python に持ってきて
+    # 1行ずつ json.loads していた（実測 107.6ms）。必要なのは `text` フィールドだけなので
+    # SQLite 側の json_extract で抜く（同条件で 45.1ms、抽出結果は同一）。
+    # data が壊れた JSON だと json_extract はクエリごと失敗するので、
+    # その時だけ従来の Python パースへフォールバックする（結果は同じ）。
+    rows = None
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
         try:
             rows = conn.execute(
-                "SELECT session_id, data FROM part WHERE data LIKE ? "
+                "SELECT session_id, json_extract(data, '$.text') FROM part WHERE data LIKE ? "
                 "ORDER BY time_created DESC LIMIT 2000",
                 (f"%{term}%",),
             ).fetchall()
         finally:
             conn.close()
     except Exception:
-        return {}
-    results: Dict[str, str] = {}
-    for sid, raw in rows:
+        rows = None
+    if rows is None:
         try:
-            data = json.loads(raw or "{}")
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+            try:
+                raw_rows = conn.execute(
+                    "SELECT session_id, data FROM part WHERE data LIKE ? "
+                    "ORDER BY time_created DESC LIMIT 2000",
+                    (f"%{term}%",),
+                ).fetchall()
+            finally:
+                conn.close()
         except Exception:
-            continue
-        text = data.get("text") if isinstance(data, dict) else None
+            return {}
+        rows = []
+        for sid, raw in raw_rows:
+            try:
+                data = json.loads(raw or "{}")
+            except Exception:
+                continue
+            rows.append((sid, data.get("text") if isinstance(data, dict) else None))
+    results: Dict[str, str] = {}
+    for sid, text in rows:
         if isinstance(text, str) and term in normalize_text(text):
             key = f"opencode:{sid}"
             if key not in results or len(text) > len(results[key]):
@@ -483,19 +537,39 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
     return results
 
 # Thread search function
-def search_threads(threads: List[ThreadSummary], q: str, enabled_agents: Set[str], agy_index: Optional[AgySearchIndex] = None) -> List[ThreadSummary]:
-    """Search threads across metadata and body content."""
-    # Parse query terms
+class ThreadSearchMatches:
+    """検索の「一致判定」結果。スニペットは呼び出し側がページ分だけ組み立てる（B129）。"""
+
+    __slots__ = ("terms", "matched_ids", "best_body_hit")
+
+    def __init__(self, terms: List[str], matched_ids: Optional[Set[str]], best_body_hit: Dict[str, str]):
+        self.terms = terms
+        self.matched_ids = matched_ids
+        self.best_body_hit = best_body_hit
+
+
+def search_thread_matches(
+    threads: List[ThreadSummary],
+    q: str,
+    enabled_agents: Set[str],
+    agy_index: Optional[AgySearchIndex] = None,
+) -> ThreadSearchMatches:
+    """どのスレッドが q に一致するかだけを求める（本文 snippet は作らない）。
+
+    一覧は 150 件しか返さないのに、従来はヒットした全スレッド（実DB の `?q=the` で
+    1263 件）ぶん snippet を組み立てていた。抽出は返すページだけで足りるので、
+    ここでは一致判定と「スレッドごとの最長ボディヒット」までに留める。
+    """
     terms = parse_query_terms(q)
     if not terms:
-        return threads
-    
+        return ThreadSearchMatches([], None, {})
+
     # Normalize metadata
     meta_norm = {}
     for t in threads:
         labels_str = " ".join(t.labels or [])
         meta_norm[t.id] = normalize_text(f"{t.title} {t.custom_title or ''} {t.note or ''} {labels_str} {t.snippet} {t.workspace} {t.agent}")
-    
+
     # Sync Agy index once per query
     active_agy_index = None
     if "agy" in enabled_agents:
@@ -505,11 +579,11 @@ def search_threads(threads: List[ThreadSummary], q: str, enabled_agents: Set[str
     # Track hits for each term
     matched_ids = None
     best_body_hit = {}
-    
+
     for term in terms:
         # Check metadata hits
         meta_hits = {t.id for t in threads if term in meta_norm[t.id]}
-        
+
         # Search body content
         body_hits = {}
         if "hermes" in enabled_agents:
@@ -517,31 +591,50 @@ def search_threads(threads: List[ThreadSummary], q: str, enabled_agents: Set[str
 
         if "opencode" in enabled_agents:
             body_hits.update(search_opencode_term(term))
-        
+
         if active_agy_index is not None:
             body_hits.update(active_agy_index.search_term(term, auto_sync=False))
-        
+
         # Combine hits
         term_hits = meta_hits.union(set(body_hits.keys()))
-        
+
         if matched_ids is None:
             matched_ids = term_hits
         else:
             matched_ids &= term_hits
-        
+
         # Track best body hit for each thread
         for tid, content in body_hits.items():
             if tid not in best_body_hit or len(content) > len(best_body_hit[tid]):
                 best_body_hit[tid] = content
-    
-    # Filter threads and update snippets
+
+    return ThreadSearchMatches(terms, matched_ids, best_body_hit)
+
+
+def apply_body_snippets(
+    threads: List[ThreadSummary],
+    matches: ThreadSearchMatches,
+) -> List[ThreadSummary]:
+    """一致したスレッドの snippet をボディヒットから差し替える（順序・件数は変えない）。"""
+    if not matches.terms:
+        return threads
     result_threads = []
     for t in threads:
-        if matched_ids is not None and t.id in matched_ids:
-            if t.id in best_body_hit:
-                new_thread = t.model_copy(update={"snippet": extract_snippet(best_body_hit[t.id], terms)})
-            else:
-                new_thread = t
-            result_threads.append(new_thread)
-    
+        if t.id in matches.best_body_hit:
+            new_thread = t.model_copy(update={"snippet": extract_snippet(matches.best_body_hit[t.id], matches.terms)})
+        else:
+            new_thread = t
+        result_threads.append(new_thread)
     return result_threads
+
+
+def search_threads(threads: List[ThreadSummary], q: str, enabled_agents: Set[str], agy_index: Optional[AgySearchIndex] = None) -> List[ThreadSummary]:
+    """Search threads across metadata and body content."""
+    matches = search_thread_matches(threads, q, enabled_agents, agy_index)
+    if not matches.terms:
+        return threads
+    filtered = [
+        t for t in threads
+        if matches.matched_ids is not None and t.id in matches.matched_ids
+    ]
+    return apply_body_snippets(filtered, matches)

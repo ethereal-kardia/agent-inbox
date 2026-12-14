@@ -86,7 +86,13 @@ from .models import (
 from .detector import detect_agents, get_enabled_agents
 from .context_usage import build_context_usage
 from . import context_catalog
-from .search_index import get_agy_search_index, normalize_text, parse_query_terms, search_threads
+from .search_index import (
+    apply_body_snippets,
+    get_agy_search_index,
+    normalize_text,
+    parse_query_terms,
+    search_thread_matches,
+)
 from .state_store import DEFAULT_EXEC_POLICY, EXEC_POLICIES, StateStore
 from .uploads import (
     cleanup_uploaded_files,
@@ -1078,6 +1084,7 @@ def list_threads(
         for t in raw_threads
     ]
 
+    search_matches = None
     if agent:
         threads = [t for t in threads if t.agent == agent]
     if status:
@@ -1089,7 +1096,12 @@ def list_threads(
         target_label = label.strip()
         threads = [t for t in threads if target_label in (t.labels or [])]
     if q:
-        threads = search_threads(threads, q, enabled)
+        # B129: 一致判定だけ先に済ませ、snippet は「実際に返すページ」だけで組み立てる
+        # （ヒット全件ぶんの抽出は捨てていた。実DB の `?q=the` で 1263 件→150 件）。
+        candidate_matches = search_thread_matches(threads, q, enabled)
+        if candidate_matches.terms:
+            threads = [t for t in threads if t.id in candidate_matches.matched_ids]
+            search_matches = candidate_matches
     if unread_only:
         threads = [t for t in threads if t.unread]
     if pinned_only:
@@ -1110,6 +1122,9 @@ def list_threads(
     threads.sort(key=lambda t: (1 if t.pinned else 0, parse_epoch(t.updated_at)), reverse=True)
     total = len(threads)
     items = threads[offset : offset + limit]
+    if search_matches is not None:
+        # B129: snippet（本文の抜粋）は返すページのぶんだけ組み立てる。
+        items = apply_body_snippets(items, search_matches)
     return ThreadListResponse(items=items, total=total, limit=limit, offset=offset)
 
 
