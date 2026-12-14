@@ -287,6 +287,14 @@
   猶予後に失敗 rec を捨て（`_created_failed` に pid を控えて B93 の pending 破棄判定は維持）、
   対応付けの母数から「終了済みで稼働窓に新規スレッドが無い rec」を除外する。pytest 3件。
 
+- [x] **B97 (bridge) export が opencode スレッドで本文ゼロになる（継続モードで発見・結果取得）**:
+  `GET /api/v1/threads/{id}/export` が `startswith("hermes:")` の二択（hermes / それ以外=agy）で
+  分岐していたため、opencode スレッドは `AgyAdapter` から読んで空 markdown（ヘッダのみ）になっていた
+  （実測: 隔離 :8766 で `opencode:ses_d9cd…` は `/messages total=45` なのに `/export message_count=0` /
+  235文字）。`summary.agent == "opencode"` を分岐に追加し `OpenCodeAdapter.get_messages` を使う。
+  pytest 2件（既定は thinking/tool 除外で2件、include 時は4件）＋隔離 :8766 実測
+  （修正後 `message_count=23` / 11,382文字、include 時 `45` / 12,876文字）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

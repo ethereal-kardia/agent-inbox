@@ -1108,6 +1108,10 @@ def export_thread_markdown(
 
     if thread_id.startswith("hermes:"):
         messages = HermesAdapter.get_messages(summary.external_id)
+    elif summary.agent == "opencode":
+        # opencode は AgyAdapter（brain ディレクトリ）にデータが無いため、従来は
+        # 本文ゼロの markdown を 200 で返していた（＝結果を受け取れない）。
+        messages = OpenCodeAdapter.get_messages(summary.external_id)
     else:
         messages = AgyAdapter.get_messages(summary.external_id)
 
