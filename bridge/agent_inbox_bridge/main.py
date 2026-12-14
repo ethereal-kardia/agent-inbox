@@ -15,6 +15,7 @@ from typing import Literal, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
+from starlette.middleware.gzip import GZipMiddleware
 
 from .adapters import (
     AgyAdapter,
@@ -196,6 +197,38 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+)
+
+# --- B131: JSON 応答を gzip で返す（一覧の転送量を削る） --------------------------
+# アプリは20秒ごとに `GET /threads?limit=150&include_archived=true` を叩き、実DBでは
+# 106,061 バイト（150件・日本語のタイトル/抜粋入り）を毎回受け取っていた。サーバ側の
+# 処理は 13ms 程度まで落ちているので、体感を決めているのは「回線ごしの転送量」のほう
+# （Tailscale 越しの 5Mbps で約170ms）。同じ本文を gzip にすると 28.7KB（3.7x）になり、
+# gzip 化のコストは p50 1.71ms（level 6）。
+# Android の OkHttp は既定で `Accept-Encoding: gzip` を送って透過的に解凍するので、
+# `Accept-Encoding` を送らないクライアント（curl・既存テスト）には従来どおり無圧縮を返す
+# ＝応答の意味は変わらない（解凍後の本文は sha256 一致をテストで固定）。
+# 圧縮するのは JSON だけ。APK（zip 済み）・アップロード画像・/pair の HTML は除外する。
+_JSON_GZIP_EXCLUDED_CONTENT_TYPES = (
+    "text/*",  # /pair の HTML（小さい）
+    "application/vnd.android.package-archive",  # /app/apk（既に zip）
+    "application/zip",
+    "application/gzip",
+    "application/pdf",
+    "application/octet-stream",
+    "image/*",
+    "video/*",
+    "audio/*",
+    "text/event-stream",
+)
+
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=1024,
+    compresslevel=6,
+    # 128KiB 未満はイベントループ上で圧縮される（この一覧は 106KB）。
+    thread_minimum_size=64 * 1024,
+    exclude_content_types=_JSON_GZIP_EXCLUDED_CONTENT_TYPES,
 )
 
 
