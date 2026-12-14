@@ -217,7 +217,10 @@ def test_dispatch_persists_run_metadata_for_adoption(client, tmp_path, monkeypat
 def test_record_adopted_exit_does_not_overwrite_newer_run(client):
     """既により新しい終了 run がある場合、遅れて届いた adopted 記録で上書きしない。"""
     store = _store()
-    newer_at = time.time() + 5  # 時計ずれ等で adopted の記録時刻より「新しい」終了 run
+    # 時計ずれ等で adopted の記録時刻より「新しい」終了 run。
+    # テストが負荷で遅延しても record_adopted_exit の now が追い越さないよう余裕を大きく取る
+    # （+5 秒だと高負荷時にフレークした: 2026-12-15 全件実行で1回失敗・単体では常に成功）。
+    newer_at = time.time() + 3600
     store.set_finished_run(
         thread_id="hermes:h1",
         agent="hermes",
