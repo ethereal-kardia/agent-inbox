@@ -140,6 +140,53 @@ _ROW_CACHE_MAX_ENTRIES = 24
 _ROW_CACHE_MAX_ROWS = 4000
 
 
+# --- B139: 単票取得（詳細・メッセージ）のたびに hermes state.db へ新規接続しない --
+#
+# 実DB（935MB・WAL）では、1行だけの `get_thread()` / 1セッションの `get_messages()` が
+# 呼ばれるたびに `sqlite3.connect()` で新しい読み取り専用接続を作っていた。同じクエリを
+# 既存接続で実行すると thread 0.047ms / messages 0.244ms なのに、新規接続だと
+# 0.79ms / 0.98ms（実測 2026-12-15）＝接続ごとに SQLite がスキーマとページキャッシュを
+# 読み直すコストが支配的だった。詳細（`/threads/{id}`）と `/messages` は毎回この2つを
+# 呼ぶので、HTTP p50 の約半分（in-process 2.2ms 中 1.8ms）がここだった。
+#
+# スレッドローカルに読み取り専用接続を使い回す（スレッド間で接続を共有しないので
+# ロック不要）。`isolation_level=None` で各 SELECT が独立トランザクションになり、
+# 他プロセス（hermes）のコミットは次のクエリからそのまま見える。DB ファイルが
+# 入れ替わった（dev/ino が変わった）時だけ接続を張り直す。
+_READ_CONN_LOCAL = threading.local()
+_READ_CONN_MAX_FILES = 8
+
+
+def _read_only_connection(db_path: str) -> sqlite3.Connection:
+    """そのスレッド用の読み取り専用接続を再利用して返す（B139）。"""
+    st = os.stat(db_path)
+    key = (st.st_dev, st.st_ino)
+    cached = getattr(_READ_CONN_LOCAL, "conns", None)
+    if cached is None:
+        cached = {}
+        _READ_CONN_LOCAL.conns = cached
+    hit = cached.get(db_path)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    if hit is not None:
+        try:
+            hit[1].close()
+        except Exception:
+            pass
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    if len(cached) >= _READ_CONN_MAX_FILES:
+        for other in list(cached):
+            if other != db_path:
+                try:
+                    cached[other][1].close()
+                except Exception:
+                    pass
+        cached.clear()
+    cached[db_path] = (key, conn)
+    return conn
+
+
 def _db_version(db_path: str) -> Tuple:
     """DB と WAL の (inode, mtime_ns, size)。他プロセスの書き込みを検出する版番号。"""
     version = []
@@ -568,15 +615,12 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return None
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            row = conn.execute(
-                _HERMES_THREAD_SELECT + " WHERE s.id = ? AND COALESCE(s.hidden, 0) = 0",
-                (session_id,),
-            ).fetchone()
-        finally:
-            conn.close()
+        # B139: 新規接続を毎回張ると SQLite のスキーマ読込だけで約0.7ms かかる。
+        conn = _read_only_connection(db_path)
+        row = conn.execute(
+            _HERMES_THREAD_SELECT + " WHERE s.id = ? AND COALESCE(s.hidden, 0) = 0",
+            (session_id,),
+        ).fetchone()
         if row is None:
             return None
         return _hermes_thread_from_row(row, time.time())
@@ -586,20 +630,17 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                SELECT id, role, content, tool_name, timestamp
-                FROM messages
-                WHERE session_id = ? AND active = 1
-                ORDER BY id ASC
-                """,
-                (session_id,),
-            ).fetchall()
-        finally:
-            conn.close()
+        # B139: 接続の再利用（上の get_thread と同じ理由）。
+        conn = _read_only_connection(db_path)
+        rows = conn.execute(
+            """
+            SELECT id, role, content, tool_name, timestamp
+            FROM messages
+            WHERE session_id = ? AND active = 1
+            ORDER BY id ASC
+            """,
+            (session_id,),
+        ).fetchall()
 
         return [
             ThreadMessage(
