@@ -7,7 +7,7 @@
 ## 1. 基本情報・URL
 
 - **アプリ名**: `Agent Inbox`
-- **パッケージ名 (`applicationId`)**: `io.github.kirintrop.agentinbox`
+- **パッケージ名 (`applicationId`)**: `io.github.kirintrop.agentinbox`（初回アップロード時に採番・変更不可。ソース/ポリシーの名義は `ethereal-kardia`。ブランド表記はそちらに揃える）
 - **プライバシーポリシー URL**: `https://ethereal-kardia.github.io/agent-inbox/privacy-policy.html`
 - **サポート / ソースコード URL**: `https://github.com/ethereal-kardia/agent-inbox`
 - **カテゴリ**: 仕事効率化（Productivity）または ツール（Tools）
