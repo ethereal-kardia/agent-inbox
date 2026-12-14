@@ -359,6 +359,7 @@ def clear_thread_cache() -> None:
     """組み立て済み ThreadSummary のメモ化を捨てる（テスト・DB差し替え用）。"""
     with _THREAD_CACHE_LOCK:
         _THREAD_CACHE.clear()
+    clear_hermes_page_cache()
 
 
 def _cached_thread_summaries(key: Tuple[object, ...], db_path: str, build) -> List[ThreadSummary]:
@@ -454,6 +455,179 @@ def _hermes_thread_from_row(row, now: float) -> ThreadSummary:
     )
 
 
+# --- B148: 一覧1ページ分の hermes ThreadSummary を「セッション単位の版」で使い回す ----
+#
+# アプリの20秒リフレッシュ `GET /threads?limit=150&include_archived=true` は、hermes DB の
+# 版が変わる（＝他セッションへの1行の書き込みでも変わる）たびに、ページ分の行を
+# `_HERMES_THREAD_SELECT` で読み直していた。この SQL は top150 セッションの
+# `visible_message_count`（active=1 かつ content 非空白の COUNT）のために active 約17k行の
+# content を読み、実DBコピー実測で1回 17〜21ms かかる。エージェント実行中は書き込みが
+# 続くので、20秒ポーリングがほぼ毎回このコストを払っていた
+# （ライブ実測: 版が同じ warm 3.3ms / DB が変わった回 25〜47ms、20サンプル中2回）。
+#
+# 各セッションの ThreadSummary は「sessions 行の値」と「メッセージ由来の値
+# （visible_message_count / first_user_msg / last_msg）」だけで決まる。メッセージ由来の値は
+#   - active=1 のメッセージ id 集合（group_concat）: INSERT/DELETE/active 切替を検出
+#   - sessions.transcript_revision: hermes の `messages_transcript_revision_update` トリガが
+#     content/role などの書き換えで +1 する（UPDATE のみ・INSERT は上の id 集合が拾う）
+# の組で完全に決まるため、ページ内で変わったセッションだけ expensive な SELECT を回し、
+# 残りは前回組み立てた ThreadSummary を再利用する。旧スキーマ（列/トリガが無い）は
+# 従来どおり全件 SELECT にフォールバックする。
+_HERMES_PAGE_CACHE_LOCK = threading.Lock()
+_HERMES_PAGE_CACHE_MAX = 4000
+# (db_path, session_id) -> (sig, summary, ended_at, last_activity_at)
+_HERMES_PAGE_CACHE: Dict[Tuple[str, str], tuple] = {}
+_HERMES_PAGE_SESSION_COLS = (
+    "display_name",
+    "title",
+    "cwd",
+    "last_activity_at",
+    "started_at",
+    "last_read_at",
+    "message_count",
+    "ended_at",
+    "archived",
+    "pinned",
+    "last_activity_description",
+)
+_HERMES_PAGE_SESSION_SELECT = (
+    "SELECT s.id, s.display_name, s.title, s.cwd, s.last_activity_at, s.started_at,"
+    " s.last_read_at, s.message_count, s.ended_at, s.archived, s.pinned,"
+    " s.last_activity_description, s.transcript_revision"
+    " FROM sessions s"
+)
+
+
+def clear_hermes_page_cache() -> None:
+    """ページ分 ThreadSummary のセッション単位キャッシュを捨てる（テスト・DB差し替え用）。"""
+    with _HERMES_PAGE_CACHE_LOCK:
+        _HERMES_PAGE_CACHE.clear()
+
+
+def _hermes_page_has_revision(db_path: str) -> bool:
+    """`transcript_revision` 列とそれを進めるトリガがあるか（無ければ従来経路へ）。"""
+    try:
+        conn = _read_only_connection(db_path)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+        if "transcript_revision" not in cols:
+            return False
+        return (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='trigger'"
+                " AND name='messages_transcript_revision_update'"
+            ).fetchone()
+            is not None
+        )
+    except Exception:
+        return False
+
+
+def _hermes_page_cache_put(db_path: str, sid: str, entry: tuple) -> None:
+    with _HERMES_PAGE_CACHE_LOCK:
+        if len(_HERMES_PAGE_CACHE) >= _HERMES_PAGE_CACHE_MAX and (db_path, sid) not in _HERMES_PAGE_CACHE:
+            # 最も古い1件を落とす（dict は挿入順）
+            oldest = next(iter(_HERMES_PAGE_CACHE))
+            _HERMES_PAGE_CACHE.pop(oldest, None)
+        _HERMES_PAGE_CACHE[(db_path, sid)] = entry
+
+
+def _hermes_page_build(db_path: str, id_list: List[str]) -> Tuple[list, Callable]:
+    """ids 経路（一覧1ページ分）の ThreadSummary をセッション単位の版つきで組み立てる。
+
+    返り値は `_build_hermes_threads()` と同じ `(summaries, refresh)` の形。
+    """
+    if not _hermes_page_has_revision(db_path):
+        placeholders = ",".join("?" for _ in id_list)
+        sql = (
+            _HERMES_THREAD_SELECT
+            + f" WHERE s.id IN ({placeholders}) AND COALESCE(s.hidden, 0) = 0"
+        )
+        rows = _cached_rows(
+            ("hermes:get_threads:ids", tuple(id_list)), db_path, sql, tuple(id_list)
+        )
+        return _build_hermes_threads(rows)
+
+    placeholders = ",".join("?" for _ in id_list)
+    session_rows = _cached_rows(
+        ("hermes:page_sessions", tuple(id_list)),
+        db_path,
+        _HERMES_PAGE_SESSION_SELECT
+        + f" WHERE s.id IN ({placeholders}) AND COALESCE(s.hidden, 0) = 0",
+        tuple(id_list),
+    )
+    sig_rows = _cached_rows(
+        ("hermes:page_active_ids", tuple(id_list)),
+        db_path,
+        "SELECT session_id, group_concat(id) AS ids FROM messages"
+        f" WHERE session_id IN ({placeholders}) AND active = 1 GROUP BY session_id",
+        tuple(id_list),
+    )
+    active_by_sid = {row["session_id"]: (row["ids"] or "") for row in sig_rows}
+    session_by_sid = {str(row["id"]): row for row in session_rows}
+    ordered_ids = [sid for sid in dict.fromkeys(id_list) if sid in session_by_sid]
+
+    sigs: Dict[str, tuple] = {}
+    for sid in ordered_ids:
+        row = session_by_sid[sid]
+        sigs[sid] = (
+            tuple(row[col] for col in _HERMES_PAGE_SESSION_COLS),
+            row["transcript_revision"],
+            active_by_sid.get(sid, ""),
+        )
+
+    entries: Dict[str, ThreadSummary] = {}
+    missing: List[str] = []
+    with _HERMES_PAGE_CACHE_LOCK:
+        for sid in ordered_ids:
+            hit = _HERMES_PAGE_CACHE.get((db_path, sid))
+            if hit is not None and hit[0] == sigs[sid]:
+                entries[sid] = hit[1]
+            else:
+                missing.append(sid)
+
+    if missing:
+        mph = ",".join("?" for _ in missing)
+        sql = (
+            _HERMES_THREAD_SELECT
+            + f" WHERE s.id IN ({mph}) AND COALESCE(s.hidden, 0) = 0"
+        )
+        rows = _cached_rows(
+            ("hermes:page_thread_rows", tuple(missing)), db_path, sql, tuple(missing)
+        )
+        now = time.time()
+        for row in rows:
+            sid = str(row["id"])
+            if sid not in sigs:
+                continue
+            summary = _hermes_thread_from_row(row, now)
+            entries[sid] = summary
+            _hermes_page_cache_put(
+                db_path,
+                sid,
+                (sigs[sid], summary, row["ended_at"], row["last_activity_at"]),
+            )
+
+    kept_ids = [sid for sid in ordered_ids if sid in entries]
+    summaries = [entries[sid] for sid in kept_ids]
+    inputs = [
+        (session_by_sid[sid]["ended_at"], session_by_sid[sid]["last_activity_at"])
+        for sid in kept_ids
+    ]
+
+    def refresh(cached: List[ThreadSummary]) -> List[ThreadSummary]:
+        current = time.time()
+        updated = None
+        for i, (ended_at, last_activity_at) in enumerate(inputs):
+            status = _hermes_thread_status(ended_at, last_activity_at, current)
+            if cached[i].status != status:
+                if updated is None:
+                    updated = list(cached)
+                updated[i] = cached[i].model_copy(update={"status": status})
+        return updated if updated is not None else cached
+
+    return summaries, refresh
+
+
 class HermesAdapter:
     @staticmethod
     def list_page_meta(limit: int) -> List[dict]:
@@ -505,16 +679,12 @@ class HermesAdapter:
         if ids is not None:
             if not ids:
                 return []
-            placeholders = ",".join("?" for _ in ids)
-            sql = (
-                _HERMES_THREAD_SELECT
-                + f" WHERE s.id IN ({placeholders}) AND COALESCE(s.hidden, 0) = 0"
-            )
-            rows = _cached_rows(
-                ("hermes:get_threads:ids", tuple(str(i) for i in ids)),
+            id_list = [str(i) for i in ids]
+            # B148: DB 版が変わっても変わっていないセッションは再構築しない
+            return _cached_thread_summaries(
+                ("hermes:threads:ids", tuple(id_list)),
                 db_path,
-                sql,
-                tuple(str(i) for i in ids),
+                lambda: _hermes_page_build(db_path, id_list),
             )
         else:
             sql = _HERMES_THREAD_SELECT + """
