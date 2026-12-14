@@ -173,6 +173,29 @@ class HermesAdapter:
         return [_hermes_thread_from_row(row, now) for row in rows]
 
     @staticmethod
+    def count_threads() -> int:
+        """一覧と同じ条件のスレッド数だけを返す（件数専用・本文は読まない）。
+
+        `GET /api/v1/health` は認証不要の公開エンドポイントで、以前は件数のために
+        `get_threads()` を3エージェント分呼んでいた。実DB（hermes 1327セッション・
+        69kメッセージ・state.db 935MB）では1リクエスト 217ms かかり、うち52msが
+        `visible_message_count` の相関サブクエリ（メッセージ行の読み出し）だった。
+        認証なしで 217ms の重い処理を叩ける＝スレッドプールを埋めて N1通知/N2キューの
+        応答を遅らせられるため、件数だけを数える軽量経路を用意する。
+        """
+        db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
+        if not os.path.exists(db_path):
+            return 0
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM sessions s WHERE COALESCE(s.hidden, 0) = 0"
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row[0] or 0)
+
+    @staticmethod
     def get_thread(session_id: str) -> Optional[ThreadSummary]:
         """1スレッドだけを主キー検索で返す（_find_thread の高速経路）。
 
@@ -359,6 +382,27 @@ class AgyAdapter:
                 )
             )
         return threads
+
+    @staticmethod
+    def count_threads() -> int:
+        """会話一覧の件数だけを数える（`get_threads()` と同じ WHERE・同じ行数）。
+
+        詳細は HermesAdapter.count_threads() のコメント参照（health の重さ対策）。
+        """
+        db_path = os.path.expanduser(
+            os.environ.get("AGY_SUMMARIES_DB", "~/.gemini/antigravity-cli/conversation_summaries.db")
+        )
+        if not os.path.exists(db_path):
+            return 0
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM conversation_summaries "
+                "WHERE COALESCE(parent_conversation_id, '') = ''"
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row[0] or 0)
 
     @staticmethod
     def get_messages(conversation_id: str) -> List[ThreadMessage]:
@@ -574,6 +618,28 @@ class OpenCodeAdapter:
             return OpenCodeAdapter._threads_from_rows(conn, rows)
         finally:
             conn.close()
+
+    @staticmethod
+    def count_threads() -> int:
+        """一覧の件数だけを数える（`get_threads()` と同じ WHERE と LIMIT 上限）。
+
+        詳細は HermesAdapter.count_threads() のコメント参照（health の重さ対策）。
+        """
+        db_path = OpenCodeAdapter._db_path()
+        if not os.path.exists(db_path):
+            return 0
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM ("
+                "SELECT 1 FROM session "
+                "WHERE parent_id IS NULL AND time_archived IS NULL "
+                "LIMIT ?)",
+                (OpenCodeAdapter.MAX_SESSIONS,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row[0] or 0)
 
     @staticmethod
     def get_thread(session_id: str) -> Optional[ThreadSummary]:

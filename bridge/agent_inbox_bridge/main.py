@@ -542,9 +542,13 @@ def pair_tailscale(request: Request, req: Optional[PairTailscaleRequest] = None)
 @app.get("/api/v1/health")
 def health():
     detected = detect_agents()
-    agy_count = len(AgyAdapter.get_threads()) if detected["agy"]["enabled"] else 0
-    hermes_count = len(HermesAdapter.get_threads()) if detected["hermes"]["enabled"] else 0
-    opencode_count = len(OpenCodeAdapter.get_threads()) if detected["opencode"]["enabled"] else 0
+    # 件数だけを数える軽量経路を使う（従来は get_threads() を3エージェント分呼び、
+    # 実DBで 1リクエスト 217ms・うち52msがメッセージ行の読み出しだった）。
+    # health は認証不要なので、重い処理を公開しているとスレッドプールを埋められて
+    # N1通知の差分取得や N2キューの応答が遅れる（同時実行で実測）。
+    agy_count = AgyAdapter.count_threads() if detected["agy"]["enabled"] else 0
+    hermes_count = HermesAdapter.count_threads() if detected["hermes"]["enabled"] else 0
+    opencode_count = OpenCodeAdapter.count_threads() if detected["opencode"]["enabled"] else 0
     enabled_agents = [name for name, info in detected.items() if info["enabled"]]
     search_stats = get_agy_search_index().get_stats()
     store = get_state_store()

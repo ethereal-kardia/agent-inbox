@@ -388,6 +388,13 @@
   `GET /queue total=0`）。`shouldQueueAfterReplyConflict(409)` を追加し、送信失敗が 409 の時だけ
   `/queue` へ積み直す。JUnit 6件追加。
 
+- [x] **B108 (bridge) 公開 `/health` が3エージェント分の一覧を毎回構築する（継続モードで発見・性能/可用性）**:
+  `/api/v1/health` は認証不要なのに件数のために `len(get_threads())` を3回呼び、実DBで
+  1リクエスト **162ms**（うち hermes の `visible_message_count` 相関サブクエリが69kメッセージ行を読んで52ms）。
+  16並列で叩くと認証付きの `/runs`（N1完了通知の差分取得）が p50 **248ms**（idle 3.8ms）、
+  詳細取得が p50 **515ms** まで遅れ、認証なしで N1/N2 の応答を潰せた。
+  各アダプタに `count_threads()`（一覧と同じ WHERE の COUNT のみ）を追加し health から使う。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
