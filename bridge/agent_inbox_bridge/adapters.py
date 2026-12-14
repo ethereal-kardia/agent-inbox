@@ -1507,7 +1507,15 @@ class ReplyDispatcher:
             except Exception:
                 pass
 
-        if thread.agent == "hermes":
+        # B103: mark_idle は「実際に中断した run がある」時だけ行う。従来は無条件だったため、
+        # 止める相手が居ない cancel（誤タップ・既に終了した run・追跡を失った run）でも
+        # 共有の hermes state.db の sessions.ended_at に *タップ時刻* が刻まれていた。
+        # ended_at は COALESCE で書くので、後から本当に実行中 run を cancel しても値は
+        # 更新されず（誤った終了時刻が固定）、しかもその行は hermes 側で「終了済み」扱いに
+        # なり sessions archive/prune の対象（ended_at IS NOT NULL）へ繰り上がる
+        # （実測: 隔離 :8766 で cancelled=false の cancel が ended_at を書き、直後の実 cancel で
+        # も同じ値のまま）。シグナルを送った時（proc / adopted / pgrep のいずれか）だけ書く。
+        if cancelled and thread.agent == "hermes":
             try:
                 HermesAdapter.mark_idle(thread.external_id)
             except Exception:

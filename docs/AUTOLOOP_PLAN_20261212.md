@@ -342,6 +342,16 @@
   `_adopted_exit_recorded[(thread_id, pid)]`（TTL 3600s）を追加し、`record_adopted_exit()` の先頭で
   「記録済みなら何もしない」を判定する。pytest 4件（`test_adopted_exit_duplicate.py`）。
 
+- [x] **B103 (bridge) 実行中でないスレッドへの cancel が hermes の共有 state.db を書き換える（継続モードで発見・N2）**:
+  `ReplyDispatcher.cancel()` は末尾で無条件に `HermesAdapter.mark_idle()` を呼び、
+  `UPDATE sessions SET ended_at = COALESCE(ended_at, now)` を実行していた。止める相手が居ない
+  cancel（誤タップ・既に終了した run・追跡を失った run）でも ended_at に「タップ時刻」が刻まれ、
+  COALESCE のため後から本当に実行中 run を cancel しても値が更新されず（誤った終了時刻が固定）、
+  その行は hermes 側で終了済み扱い（sessions archive/prune は `ended_at IS NOT NULL` が対象）へ
+  繰り上がっていた（実測: 隔離 :8766 で `cancelled=false` の cancel が ended_at を書き、
+  直後の実 cancel でも同値のまま）。シグナルを実際に送った時（proc / adopted / pgrep）だけ書く。
+  pytest 3件（`test_cancel_idle_no_write.py`）＋隔離 :8766 E2E。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
