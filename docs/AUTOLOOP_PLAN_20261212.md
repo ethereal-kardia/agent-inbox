@@ -481,6 +481,13 @@
   赤い「失敗 · 00:03」が出ていた。停止判定を data 層の `isInterruptedExit()` に1本化し、
   `failed()` からシグナル終了コードを除外、カードは「停止 %1$s」を中立色で出す。JUnit 3件追加。
 
+- [x] **B122 (bridge) readonly の hermes ツールセットが run ごと起動失敗する（継続モードで発見・N3）**:
+  `HERMES_READONLY_TOOLSETS` に `vision` が入っており、hermes は起動時にツールセットをモデル/サーフェスへ
+  照合して 1 つでも不可なら `invalid_params (toolsets: not available on this surface: vision_analyze)` で
+  **本文を送らずに終了**する（実測: 隔離 :8766＋実 hermes で readonly 作成が 202 のままセッション未作成・
+  `/runs` にも出ない／readonly スレッドの返信は1文字も届かない）。画像非対応モデルでは常にこれに当たる。
+  `vision` を外して `web,search,session_search,todo` にし、reply/create の両経路の argv を pytest で固定。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

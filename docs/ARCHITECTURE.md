@@ -132,7 +132,7 @@ flowchart TB
 |---|---|---|---|---|
 | hermes | yolo | yolo | `--yolo` | 従来どおり |
 | hermes | standard | standard | （なし） | `--yolo` を外す。承認ゲート（single-query 既定 deny）が危険操作を止める |
-| hermes | readonly | readonly | `-t web,search,vision,session_search,todo` | terminal/file 系ツールを与えない |
+| hermes | readonly | readonly | `-t web,search,session_search,todo` | terminal/file 系ツールを与えない |
 | agy | yolo | yolo | `--dangerously-skip-permissions` | 従来どおり |
 | agy | standard | **readonly** | `--mode plan` | 破壊的コマンドだけを除くフラグが無いため降格。`policy_note` に理由を返す |
 | agy | readonly | readonly | `--mode plan` | |
@@ -142,6 +142,14 @@ flowchart TB
 
 `POST /reply` のレスポンスには要求値 `requested_exec_policy`、実効値 `exec_policy`、降格理由 `policy_note` が入る。
 未知 agent は `yolo`（追加フラグなし）。
+
+readonly の `-t` には **`vision` を入れてはいけない**（B122）。hermes は起動時に「要求したツールセットが
+そのモデル/サーフェスで使えるか」を検証し、1つでも不可なら
+`invalid_params (toolsets: not available on this surface: vision_analyze)` で **run ごと起動失敗**する
+（本文はモデルに1文字も届かず、初回プロンプトではセッションすら作られない）。画像非対応モデル
+（クラウドのテキストモデル・ローカル vLLM 等）では常にこれに当たるため、以前は readonly スレッドの
+返信が全滅していた（実測 2026-12-14: 修正前 `exit_code` が付かず `/runs` にも出ない／ログに上記エラー、
+修正後 readonly 作成 run 3.7s・返信 4.0s で exit 0）。画像を読ませたい時は yolo/standard を使う。
 
 ## 実行中キュー
 

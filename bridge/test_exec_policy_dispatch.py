@@ -87,7 +87,7 @@ def test_resolve_exec_flags_table():
     [
         ("hermes", "yolo", ["--yolo"], [], "yolo"),
         ("hermes", "standard", [], ["--yolo"], "standard"),
-        ("hermes", "readonly", ["-t", "web,search,vision,session_search,todo"], ["--yolo"], "readonly"),
+        ("hermes", "readonly", ["-t", "web,search,session_search,todo"], ["--yolo"], "readonly"),
         ("agy", "yolo", ["--dangerously-skip-permissions"], ["--mode", "plan"], "yolo"),
         ("agy", "standard", ["--mode", "plan"], ["--dangerously-skip-permissions"], "readonly"),
         ("agy", "readonly", ["--mode", "plan"], ["--dangerously-skip-permissions"], "readonly"),

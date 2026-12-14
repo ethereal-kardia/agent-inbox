@@ -32,6 +32,10 @@ exec_policy 3種で実CLIに渡る argv を実測した。すべて偽バイナ�
 HTTP は PATCH 9/9 が 200、reply 9/9 が 202。202 の `exec_policy` / `policy_note` は上表の effective / note と一致。
 B47 のユニットテスト（`resolve_exec_flags` 表）と同じ結果が実 dispatch 経路でも再現した。
 
+> 注（B122・2026-12-14）: 上の hermes readonly の argv は当時の値。`vision` はモデル非対応の時点で
+> hermes が run ごと起動失敗させるため削除済み。現在は `-t web,search,session_search,todo`
+> （`docs/ARCHITECTURE.md` の解決表を参照）。
+
 ## 実測2: 実行中に2件積む → 順に走る
 
 対象: `hermes:local-d676…0a9`（コピーDB上のスレッド、policy=yolo）

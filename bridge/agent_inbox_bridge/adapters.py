@@ -899,7 +899,14 @@ VALID_EXEC_POLICIES = ("yolo", "standard", "readonly")
 # hermes の読み取り専用ツールセット（terminal / file / skills を含めない）。
 # 実機で `-t` が有効ツールセットの明示リストになることを確認済み
 # （`-t web,search` では terminal ツールが存在しない）。
-HERMES_READONLY_TOOLSETS = "web,search,vision,session_search,todo"
+# B122: `vision` を入れてはいけない。hermes は起動時に「要求されたツールセットが
+# そのモデル/サーフェスで使えるか」を検証し、1つでも不可なら
+# `invalid_params (toolsets: not available on this surface: vision_analyze)` で
+# **run ごと起動失敗**する（本文はモデルに1文字も届かない）。画像対応でないモデル
+# （クラウドのテキストモデル・ローカル vLLM 等）では常にこれに当たるため、
+# readonly スレッドの返信/初回プロンプトが全滅していた。画像を読ませたい時は
+# yolo/standard を使う。
+HERMES_READONLY_TOOLSETS = "web,search,session_search,todo"
 # agy / opencode は破壊的コマンドだけを除く CLI フラグを持たないため、
 # standard は読み取り専用モードへフォールバックする（プランの規定どおり）。
 _AGY_READONLY_FLAGS = ["--mode", "plan"]
