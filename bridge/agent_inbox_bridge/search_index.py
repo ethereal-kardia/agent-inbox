@@ -483,6 +483,18 @@ def get_agy_search_index() -> AgySearchIndex:
         _agy_search_index = AgySearchIndex(resolved)
     return _agy_search_index
 
+# B142: opencode の part.data は JSON オブジェクトで、結果に寄与しうる行（`$.text` を
+# 持つ行）は JSON の先頭付近に `"text"` キーがある（実DB 2,519行すべて先頭 24バイト以内、
+# 最初の 64バイトを見れば取りこぼし 0・tool 行の誤通過 0）。先頭 64文字だけの走査は
+# 不一致なら数バイトで終わるので、36MB の tool パートを全量 LIKE せずに済む。
+# 誤通過（`"text"` が先頭付近にあるだけの tool 行）は従来どおり json_extract が NULL を
+# 返すので結果は変わらない。取りこぼしは `"text"` キーが 64バイトより後ろにある JSON のみ。
+# 候補の上位 2000行 は「全 part の一致」から「text 行の一致」になり、一致が 2000件を
+# 超える語では text の発話が古いセッションも拾える（従来の上位集合）。実DBの重い語
+# (the/th/a/e/ok) を含む 15語で /threads?q= の API 応答はバイト一致を確認。
+_OPENCODE_TEXT_PART_PREFILTER = "(substr(data, 1, 64) LIKE '%\"text\"%')"
+
+
 def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, str]:
     """OpenCode の part テーブルを LIKE 走査して term を含む発話を拾う。"""
     if db_path is None:
@@ -502,9 +514,17 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
         try:
             # B141: 時間順の並び替えは軽量な rowid だけで行い、json_extract は並び替え後に実行する
             # （旧実装は 17MB の data を含む行を並び替えてから text を展開していた）
+            # B142: 候補行を text パートだけに絞る。part は 36MB/13,142行のうち 33MB が
+            # tool パート（3,052行）で `$.text` を持たない＝結果に寄与しないのに、
+            # 全量 LIKE 走査されていた（実DBコピー実測: opencode 検索 44ms のうち約 24ms）。
+            # `$.text` を持つ行の data は必ず `{"type":"text"...` か `{"text":...` で
+            # 始まる（実DB 13,142行で例外 0）ので、接頭辞だけの LIKE（不一致なら数バイトで
+            # 打ち切り）を先に評価させ、該当行だけを全量 LIKE する。
             rows = conn.execute(
                 "SELECT p.session_id, json_extract(p.data, '$.text') "
-                "FROM (SELECT rowid AS rid FROM part WHERE data LIKE ? "
+                "FROM (SELECT rowid AS rid FROM part WHERE "
+                + _OPENCODE_TEXT_PART_PREFILTER +
+                " AND data LIKE ? "
                 "ORDER BY time_created DESC LIMIT 2000) t "
                 "JOIN part p ON p.rowid = t.rid",
                 (f"%{term}%",),
@@ -519,7 +539,9 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
             try:
                 raw_rows = conn.execute(
                     "SELECT p.session_id, p.data "
-                    "FROM (SELECT rowid AS rid FROM part WHERE data LIKE ? "
+                    "FROM (SELECT rowid AS rid FROM part WHERE "
+                    + _OPENCODE_TEXT_PART_PREFILTER +
+                    " AND data LIKE ? "
                     "ORDER BY time_created DESC LIMIT 2000) t "
                     "JOIN part p ON p.rowid = t.rid",
                     (f"%{term}%",),
