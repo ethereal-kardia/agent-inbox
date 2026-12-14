@@ -108,6 +108,23 @@ def _like_pattern(term: str) -> str:
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
 
+# B145: agy インデックスの FTS5 trigram は 3文字未満の語を索引で引けず、2文字語
+# （日本語の「設定」や英語の "th" など実利用の多い検索）が毎回 agy_docs 7MB の
+# LIKE 全走査に落ちていた（実DBコピー実測: 設定 28.5ms / th 13.7ms）。
+# インデックス側の本文を「1文字ごとに \x01 を挟んだ文字列」に置き換えると、
+# 2文字語 "ab" は 3文字 "a\x01b" になり trigram トークンとして直接索引で引ける
+# （3文字以上の語も同じ整合で索引が効く）。検索結果は LIKE と完全一致を実DBで確認済み。
+_AGY_PAD_SEP = "\x01"
+
+
+def _agy_pad_content(content: str) -> str:
+    return _AGY_PAD_SEP.join(content)
+
+
+def _agy_pad_term(term: str) -> str:
+    escaped = term.replace('"', '""')
+    return f'"{_AGY_PAD_SEP.join(escaped)}"'
+
 # B144: 本文検索（hermes / opencode / agy index）の読み取り専用接続を使い回し、mmap を有効にする。
 #
 # 実DBコピー（hermes 1.07GB / opencode 299MB）・in-process 実測（2026-12-15）:
@@ -286,14 +303,35 @@ class AgySearchIndex:
             """)
             
             conn.execute("CREATE INDEX IF NOT EXISTS idx_agy_docs_cid ON agy_docs(conversation_id)")
-            
+
             conn.execute("""
-                CREATE VIRTUAL TABLE IF NOT EXISTS agy_docs_fts USING fts5(
-                    content, 
-                    tokenize='trigram'
+                CREATE TABLE IF NOT EXISTS search_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
                 )
             """)
-            
+            # B145: 旧スキーマ（生の本文を trigram に載せるだけ）からの移行。
+            # メタが付いていなければパディング済み本文で FTS を作り直す。
+            row = conn.execute(
+                "SELECT value FROM search_meta WHERE key = 'agy_fts_padding'"
+            ).fetchone()
+            if not row or row[0] != "1":
+                conn.execute("DROP TABLE IF EXISTS agy_docs_fts")
+                conn.execute("""
+                    CREATE VIRTUAL TABLE agy_docs_fts USING fts5(
+                        content,
+                        tokenize='trigram'
+                    )
+                """)
+                docs = conn.execute("SELECT id, content FROM agy_docs").fetchall()
+                conn.executemany(
+                    "INSERT INTO agy_docs_fts(rowid, content) VALUES (?, ?)",
+                    ((doc_id, _agy_pad_content(content)) for doc_id, content in docs if content),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO search_meta(key, value) VALUES ('agy_fts_padding', '1')"
+                )
+
             conn.commit()
             conn.close()
     
@@ -414,9 +452,13 @@ class AgySearchIndex:
                                 (cid, role, content),
                             )
 
-                    conn.execute(
-                        "INSERT INTO agy_docs_fts (rowid, content) SELECT id, content FROM agy_docs WHERE conversation_id = ?",
+                    inserted = conn.execute(
+                        "SELECT id, content FROM agy_docs WHERE conversation_id = ?",
                         (cid,),
+                    ).fetchall()
+                    conn.executemany(
+                        "INSERT INTO agy_docs_fts (rowid, content) VALUES (?, ?)",
+                        ((doc_id, _agy_pad_content(content)) for doc_id, content in inserted if content),
                     )
                     conn.execute(
                         "INSERT INTO indexed_files VALUES (?, ?, ?)",
@@ -476,33 +518,41 @@ class AgySearchIndex:
             
             results = {}
             
-            if len(term) >= 3:
-                # Try FTS search
+            # B145: パディング済み FTS は 2文字以上の語ならすべて索引で引ける。
+            # 一致判定は trigram の完全部分列なので LIKE と同値（実DBで多数の語を比較済み）。
+            if len(term) >= 2 and _AGY_PAD_SEP not in term:
                 try:
-                    cursor = conn.execute(
+                    rows = conn.execute(
                         """
-                        SELECT d.conversation_id, d.content
+                        SELECT d.conversation_id, MAX(d.id)
                         FROM agy_docs_fts f
                         JOIN agy_docs d ON d.id = f.rowid
                         WHERE agy_docs_fts MATCH ?
-                        ORDER BY d.id DESC
+                        GROUP BY d.conversation_id
                         """,
-                        (_fts_phrase(term),)
-                    )
-                    
-                    for row in cursor.fetchall():
-                        conversation_id = row[0]
-                        content = row[1]
+                        (_agy_pad_term(term),),
+                    ).fetchall()
+                    contents: Dict[int, str] = {}
+                    ids = [doc_id for _, doc_id in rows]
+                    for start in range(0, len(ids), 400):
+                        chunk = ids[start:start + 400]
+                        placeholders = ",".join("?" * len(chunk))
+                        for doc_id, content in conn.execute(
+                            f"SELECT id, content FROM agy_docs WHERE id IN ({placeholders})",
+                            chunk,
+                        ).fetchall():
+                            contents[doc_id] = content
+                    # 従来の ORDER BY id DESC → セッションごと最初の1件と同じ順・同じ値を返す
+                    for conversation_id, doc_id in sorted(rows, key=lambda r: -r[1]):
                         sid = f"agy:{conversation_id}"
                         if sid not in results:
-                            results[sid] = content
-                
+                            results[sid] = contents.get(doc_id, "")
+                    return results
                 except Exception:
-                    # Fall back to LIKE search
-                    pass
-            
+                    results = {}
+
+            # 2文字未満・セパレータを含む語・FTS 失敗時のフォールバック
             if not results:
-                # LIKE fallback
                 cursor = conn.execute(
                     """
                     SELECT conversation_id, content

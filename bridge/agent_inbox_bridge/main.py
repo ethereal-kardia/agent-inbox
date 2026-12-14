@@ -113,6 +113,12 @@ async def lifespan(_app: FastAPI):
         ModelCatalog.prewarm()
         # 上限（context length）は provider の /v1/models 実測。起動時に温めておく
         context_catalog.refresh_async()
+        # B145: 検索インデックスの初回移行（パディング FTS 再構築）を起動時に済ませ、
+        # 初回検索リクエストが移行コストを払わないようにする
+        try:
+            get_agy_search_index()
+        except Exception as exc:
+            print(f"[search] agy index warmup failed: {exc}", flush=True)
     # B55: キューの永続化を接続し、再起動で取り残された実行中 run を拾い直す
     try:
         _queue_store = StateStore()

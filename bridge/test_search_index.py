@@ -282,12 +282,20 @@ def test_agy_search_index_removes_stale_fts_entries_on_update():
         assert index.search_term("oldkeyword123", auto_sync=False) == {}
 
         # Verify raw FTS table also has zero stale rows for oldkeyword123
+        # (B145: FTS は文字間にセパレータを挟んだパディング本文で索引している)
         conn = sqlite3.connect(search_db)
+        padded_query = search_index._agy_pad_term("oldkeyword123")
         stale_cnt = conn.execute(
-            'SELECT COUNT(*) FROM agy_docs_fts WHERE agy_docs_fts MATCH \'\"oldkeyword123\"\''
+            "SELECT COUNT(*) FROM agy_docs_fts WHERE agy_docs_fts MATCH ?",
+            (padded_query,),
+        ).fetchone()[0]
+        fresh_cnt = conn.execute(
+            "SELECT COUNT(*) FROM agy_docs_fts WHERE agy_docs_fts MATCH ?",
+            (search_index._agy_pad_term("newkeyword456"),),
         ).fetchone()[0]
         conn.close()
         assert stale_cnt == 0
+        assert fresh_cnt > 0
 
 
 if __name__ == "__main__":
