@@ -1402,7 +1402,11 @@ class ReplyDispatcher:
     def _schedule_adopted_kill(
         cls, thread_id: str, pid: int, agent: str, external_id: str
     ) -> None:
-        """B77: adopted run が SIGTERM を無視してもスレッドが詰まらないよう SIGKILL へ escalate。
+        """B77: 再起動で引き継いだ(adopted) run が SIGTERM を無視してもスレッドが詰まらないよう SIGKILL へ escalate。
+
+        B109: cancel の pgrep フォールバックで SIGTERM を送った pid にも同じ猶予/SIGKILL を
+        適用する（追跡外の run は in-memory の proc を持たないため `_schedule_kill_escalation`
+        が使えない）。
 
         再起動で引き継いだ run は `subprocess.Popen` を持たないため `proc.wait()` で
         待てない。`_pid_alive` で猶予時間ポーリングし、生き残っていたら SIGKILL する。
@@ -1548,6 +1552,7 @@ class ReplyDispatcher:
                 )
                 if res.returncode == 0:
                     my_pid = os.getpid()
+                    signaled: list[int] = []
                     for line in res.stdout.splitlines():
                         line = line.strip()
                         if not line.isdigit():
@@ -1568,8 +1573,19 @@ class ReplyDispatcher:
                         try:
                             os.kill(pid, signal.SIGTERM)
                             cancelled = True
+                            signaled.append(pid)
                         except ProcessLookupError:
                             pass
+                    # B109: pgrep で見つけた run は in-memory の proc も active_runs 行も無いため、
+                    # 従来は SIGTERM を1回送るだけで escalation が無かった。TERM を無視する CLI
+                    # はそのまま走り続け、cancelled=true を返しつつ実体は生きている（実測: 9秒後も
+                    # 生存）。次に同じスレッドへ /reply すると同一セッションに2本目が載る＝
+                    # B67/B71 が防いでいる事故そのもの。B77 と同じ猶予後 SIGKILL
+                    # （直前に cmdline 再確認・非セッションリーダーには killpg しない）を張る。
+                    for pid in signaled:
+                        cls._schedule_adopted_kill(
+                            thread.id, pid, thread.agent, thread.external_id
+                        )
             except Exception:
                 pass
 

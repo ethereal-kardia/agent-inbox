@@ -395,6 +395,14 @@
   詳細取得が p50 **515ms** まで遅れ、認証なしで N1/N2 の応答を潰せた。
   各アダプタに `count_threads()`（一覧と同じ WHERE の COUNT のみ）を追加し health から使う。
 
+- [x] **B109 (bridge) cancel の pgrep フォールバックに SIGKILL escalation が無い（継続モードで発見・N2）**:
+  bridge が追跡を失った run（in-memory proc なし・`active_runs` 行なし・adopted なし）は
+  `pgrep -f <external_id>` で SIGTERM を1回送るだけで、B77(adopted)/B104(spawn) のような
+  猶予後 SIGKILL が無かった。TERM を無視する CLI では `cancelled=true` を返したまま実体が生き残り、
+  次に同じスレッドへ `/reply` すると同一セッションに2本目が載る（B67/B71 が防いでいる事故）。
+  実測: 追跡外の TERM 無視偽 hermes で `/cancel` が True、9秒後もプロセス生存。
+  cmdline 検証を通った pid に `_schedule_adopted_kill`（猶予後 SIGKILL・直前再確認・非リーダーは killpg しない）を張る。pytest 3件。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
