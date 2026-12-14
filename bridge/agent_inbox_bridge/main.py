@@ -263,11 +263,12 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
         return
     known = store.get_all_thread_states()
     bound: dict[str, str] = {}
-    remaining: list[dict] = []
+    consumed: list[dict] = []
     for item in pending:
         policy = item.get("policy")
         agent = item.get("agent")
         if policy not in EXEC_POLICIES:
+            consumed.append(item)
             continue
         # B93: 作成 run の pid が分かる時は「その run が対応付いたスレッド」へ直接適用する。
         # ヒューリスティック（新しいスレッドを max(updated_at) で選ぶ）は、作成 run が
@@ -292,12 +293,14 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
                     # いれば上書きせず、この pending は役目を終える。
                     store.update_thread_state(bound_thread, ThreadStatePatch(exec_policy=policy))
                     bound[bound_thread] = policy
+                consumed.append(item)
                 continue
             try:
                 # 猶予を過ぎてもスレッドが現れない＝作成 run はセッションを作らず終了。
                 # ここで候補ヒューリスティックに流すと、後から作られた無関係な新規
                 # スレッド（既定 yolo）が吸い取られる（実測: 失敗作成→次の作成が readonly）。
                 if ReplyDispatcher.created_run_finished_without_thread(run_pid):
+                    consumed.append(item)
                     continue
             except Exception:
                 pass
@@ -329,13 +332,20 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
             and parse_epoch(t.updated_at) >= since
         ]
         if not candidates:
-            remaining.append(item)
+            # まだ新規スレッドが一覧に現れていない: この項目は保留のまま残す
             continue
         target = max(candidates, key=lambda t: parse_epoch(t.updated_at))
         store.update_thread_state(target.id, ThreadStatePatch(exec_policy=policy))
         bound[target.id] = policy
-    if len(remaining) != len(pending):
-        store.set_pending_exec_policies(remaining)
+        consumed.append(item)
+    if consumed:
+        # 消費した項目だけをアトミックに消す。従来の「残りで丸ごと上書き」は、
+        # この関数の読み取り〜書き込みの間に POST /threads が積んだ pending を
+        # まとめて消していた（実測: 同時作成の readonly が 5/5 消失＝yolo で実行）。
+        try:
+            store.remove_pending_exec_policies(consumed)
+        except Exception:
+            pass
 
 
 def _load_raw_threads(enabled: set) -> list[ThreadSummary]:

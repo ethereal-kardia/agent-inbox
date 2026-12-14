@@ -303,6 +303,15 @@
   `_find_thread` の高速経路に載せる（pending 紐付けが残っている間は従来どおり全列挙）。pytest 7件＋隔離 :8766 実測
   （detail 5.7ms / queue 3.9ms、cap 外セッションの detail・cancel が 200）。
 
+- [x] **B99 (bridge) pending exec_policy の read-modify-write 競合で readonly/standard が消える（継続モードで発見・N3）**:
+  `list_pending_exec_policies()` と `set_pending_exec_policies()` が別接続で、
+  `add_pending_exec_policy()`（POST /threads）同士や、`GET /threads` の `_bind_pending_exec_policies()` の
+  「残りで丸ごと上書き」が互いの書き込みを消していた（実測: store 直叩き 24並行 add で 23件消失、
+  bind 書き戻し中の add が 5/5 消失、隔離 :8766 の同時 POST /threads(readonly)×2 で 4/10 消失）。
+  消えた pending は初回も以後の返信も既定 yolo（全権限）で走る。add / remove を1トランザクション
+  （`BEGIN IMMEDIATE`）にし、bind は「消費した項目だけ」を `remove_pending_exec_policies()` で消す。
+  `list_*` は読み取り専用にする（毎リクエスト write-lock を取らない）。pytest 4件＋隔離 :8766 E2E。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

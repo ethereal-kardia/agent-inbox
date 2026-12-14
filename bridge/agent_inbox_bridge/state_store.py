@@ -626,34 +626,108 @@ class StateStore:
                 )
             return cursor.rowcount
 
-    def list_pending_exec_policies(self) -> list[dict]:
-        """作成時に指定されたが、まだスレッドIDに紐付いていないポリシー。"""
-        raw = self._get_config_value(self.PENDING_EXEC_POLICIES_KEY)
-        items: list[dict] = []
-        if raw:
+    @staticmethod
+    def _pending_item_identity(item: dict) -> tuple:
+        """pending 1件の同一性キー（agent, policy, created_at）。"""
+        raw_created = item.get("created_at")
+        created = None
+        if isinstance(raw_created, (int, float)) and not isinstance(raw_created, bool):
+            created = round(float(raw_created), 6)
+        return (str(item.get("agent") or ""), str(item.get("policy") or ""), created)
+
+    @classmethod
+    def _parse_pending_items(cls, raw: str | None) -> list[dict]:
+        if not raw:
+            return []
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return []
+        if not isinstance(data, list):
+            return []
+        return [i for i in data if isinstance(i, dict)]
+
+    @classmethod
+    def _pending_item_fresh(cls, item: dict, now: float) -> bool:
+        created = item.get("created_at")
+        if not isinstance(created, (int, float)) or isinstance(created, bool):
+            return False
+        return (now - float(created)) <= cls.PENDING_EXEC_POLICY_TTL
+
+    def _mutate_pending_exec_policies(self, mutate) -> list[dict]:
+        """pending リストの「読む→変更する→書く」を1トランザクションで行う。
+
+        従来は list_pending_exec_policies() と set_pending_exec_policies() が別接続で、
+        並行する add（POST /threads）と bind（GET /threads の書き戻し）が互いの書き込みを
+        丸ごと上書きしていた（実測: 並行 add 24件→1件だけ残る／bind の書き戻しで
+        同時に追加された pending が 5/5 消失）。BEGIN IMMEDIATE で読み書きの間に
+        他の writer を入れない。
+        """
+        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT value FROM config WHERE key = ?", (self.PENDING_EXEC_POLICIES_KEY,)
+            ).fetchone()
+            items = self._parse_pending_items(row[0] if row else None)
+            now = time.time()
+            # 期限切れはここで落とす（読み取りだけの list_* は書き込まない）
+            fresh = [i for i in items if self._pending_item_fresh(i, now)]
+            new_items = mutate(fresh) or []
+            conn.execute(
+                "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
+                (self.PENDING_EXEC_POLICIES_KEY, json.dumps(new_items, ensure_ascii=False)),
+            )
+            conn.execute("COMMIT")
+            return new_items
+        except Exception:
             try:
-                data = json.loads(raw)
-                if isinstance(data, list):
-                    items = [i for i in data if isinstance(i, dict)]
+                conn.execute("ROLLBACK")
             except Exception:
-                items = []
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def list_pending_exec_policies(self) -> list[dict]:
+        """作成時に指定されたが、まだスレッドIDに紐付いていないポリシー。
+
+        読み取り専用（期限切れは返さないだけで、DB からの削除は次の更新時にまとめて行う）。
+        呼び出し側は毎リクエストここを通るので、ここで書き込みトランザクションを
+        取ると単票取得まで write-lock 待ちになる。
+        """
+        items = self._parse_pending_items(self._get_config_value(self.PENDING_EXEC_POLICIES_KEY))
         now = time.time()
-        fresh = [
-            i for i in items
-            if isinstance(i.get("created_at"), (int, float))
-            and (now - float(i["created_at"])) <= self.PENDING_EXEC_POLICY_TTL
-        ]
-        if len(fresh) != len(items):
-            self.set_pending_exec_policies(fresh)
-        return fresh
+        return [i for i in items if self._pending_item_fresh(i, now)]
 
     def set_pending_exec_policies(self, items: list[dict]) -> None:
+        """pending リストを丸ごと差し替える（テスト・復元用）。
+
+        本番経路の add / bind は read-modify-write の競合を避けるため
+        add_pending_exec_policy() / remove_pending_exec_policies() を使う。
+        """
         encoded = json.dumps(items, ensure_ascii=False)
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
                 (self.PENDING_EXEC_POLICIES_KEY, encoded),
             )
+
+    def remove_pending_exec_policies(self, items: list[dict]) -> int:
+        """指定した pending だけをアトミックに取り除き、残件数を返す。
+
+        `_bind_pending_exec_policies()` は「消費した項目」だけを渡す。従来の
+        「残りリストで丸ごと上書き」だと、読み取りから書き込みまでの間に
+        追加された pending（＝同時に作成されたスレッドのポリシー）が消えていた。
+        """
+        targets = {self._pending_item_identity(i) for i in items if isinstance(i, dict)}
+        if not targets:
+            return len(self.list_pending_exec_policies())
+
+        def _remove(current: list[dict]) -> list[dict]:
+            return [i for i in current if self._pending_item_identity(i) not in targets]
+
+        return len(self._mutate_pending_exec_policies(_remove))
 
     def add_pending_exec_policy(
         self,
@@ -671,7 +745,6 @@ class StateStore:
         B93: `run_pid` は作成 run の pid。対応付いたスレッドが分かった時点で
         そのスレッドへ直接適用する（ヒューリスティックで別スレッドへ漏らさない）。
         """
-        items = self.list_pending_exec_policies()
         item = {
             "agent": agent,
             "workspace": workspace or "",
@@ -682,8 +755,9 @@ class StateStore:
             item["known_thread_ids"] = list(known_thread_ids)
         if run_pid is not None:
             item["run_pid"] = int(run_pid)
-        items.append(item)
-        self.set_pending_exec_policies(items)
+        # 読み→追加→書きを1トランザクションで行う。別接続での read-modify-write は
+        # 並行 add / bind の書き込みを失う（実測: 並行 add 24件で23件消失）。
+        self._mutate_pending_exec_policies(lambda items: [*items, item])
 
     def get_preferences(self) -> dict | None:
         raw = self._get_config_value("user_preferences_json")
