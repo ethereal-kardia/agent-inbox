@@ -115,6 +115,72 @@ _HERMES_THREAD_SELECT = """
 """
 
 
+# --- B128: 同じソースDB版なら同じ行を読み直さない（プロセス内メモ化） -----------
+#
+# アプリは一覧更新のたびに `/threads`(limit=150) `/stats` `/labels` を叩く。
+# それぞれが毎回「ヘルメス state.db の全メッセージ集計」を新しい接続で読み直して
+# いたため、DB が1バイトも変わっていない20秒周期のポーリングでも一覧だけで
+# 19.7ms（hermes の visible_message_count 相関サブクエリ）を払っていた。
+#
+# ここでは「DBファイル（と -wal）の版」をキーに、**SQL の結果行だけ**を
+# プロセス内に保持する。時間依存の値（status の running 判定など）は
+# 呼び出し側が毎回 now から計算するので、キャッシュしても応答内容は変わらない。
+# 版はクエリを投げる**前**に読む（読んだ後に書き込みが入った場合は次回ミスして
+# 読み直す＝安全側。逆順にすると新しい版で古い行を固定してしまう）。
+_ROW_CACHE_LOCK = threading.Lock()
+_ROW_CACHE: Dict[Tuple[object, ...], list] = {}
+_ROW_CACHE_MAX_ENTRIES = 24
+_ROW_CACHE_MAX_ROWS = 4000
+
+
+def _db_version(db_path: str) -> Tuple:
+    """DB と WAL の (inode, mtime_ns, size)。他プロセスの書き込みを検出する版番号。"""
+    version = []
+    for path in (db_path, f"{db_path}-wal"):
+        try:
+            st = os.stat(path)
+            version.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            version.append(None)
+    return tuple(version)
+
+
+def _cached_rows(key: Tuple[object, ...], db_path: str, sql: str, params: tuple = (), timeout: float = None) -> list:
+    """`sql` の結果行を DB 版つきでメモ化して返す（B128）。
+
+    返す行は sqlite3.Row（読み取り専用）。呼び出し側は行からモデルを組み立てる
+    だけなので、キャッシュしても応答は同一になる。
+    """
+    full_key = (key, db_path, _db_version(db_path))
+    with _ROW_CACHE_LOCK:
+        hit = _ROW_CACHE.get(full_key)
+    if hit is not None:
+        return hit
+
+    if timeout is not None:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=timeout)
+    else:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+    if len(rows) <= _ROW_CACHE_MAX_ROWS:
+        with _ROW_CACHE_LOCK:
+            if len(_ROW_CACHE) >= _ROW_CACHE_MAX_ENTRIES:
+                _ROW_CACHE.clear()
+            _ROW_CACHE[full_key] = rows
+    return rows
+
+
+def clear_row_cache() -> None:
+    """メモ化を捨てる（テスト・DB差し替え用）。"""
+    with _ROW_CACHE_LOCK:
+        _ROW_CACHE.clear()
+
+
 def _hermes_thread_from_row(row, now: float) -> ThreadSummary:
     """1行（sessions + 本文抜粋）を ThreadSummary に変換する。"""
     sid = str(row["id"])
@@ -163,21 +229,18 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                SELECT s.id, s.last_activity_at, s.started_at
-                FROM sessions s
-                WHERE COALESCE(s.hidden, 0) = 0
-                ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
-                LIMIT ?
-                """,
-                (int(limit),),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = _cached_rows(
+            ("hermes:list_page_meta", int(limit)),
+            db_path,
+            """
+            SELECT s.id, s.last_activity_at, s.started_at
+            FROM sessions s
+            WHERE COALESCE(s.hidden, 0) = 0
+            ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        )
         # updated_at は get_threads() と同じ式（`last_act or started_at`）で作り、
         # 並び順の比較に使う値が経路でズレないようにする。
         return [
@@ -201,31 +264,35 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            if ids is not None:
-                if not ids:
-                    return []
-                placeholders = ",".join("?" for _ in ids)
-                sql = (
-                    _HERMES_THREAD_SELECT
-                    + f" WHERE s.id IN ({placeholders}) AND COALESCE(s.hidden, 0) = 0"
-                )
-                params: tuple = tuple(str(i) for i in ids)
-                rows = conn.execute(sql, params).fetchall()
-            else:
-                sql = _HERMES_THREAD_SELECT + """
-                    WHERE COALESCE(s.hidden, 0) = 0
-                    ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
-                    """
-                params = ()
-                if limit is not None:
-                    sql += " LIMIT ?"
-                    params = (int(limit),)
-                rows = conn.execute(sql, params).fetchall()
-        finally:
-            conn.close()
+        if ids is not None:
+            if not ids:
+                return []
+            placeholders = ",".join("?" for _ in ids)
+            sql = (
+                _HERMES_THREAD_SELECT
+                + f" WHERE s.id IN ({placeholders}) AND COALESCE(s.hidden, 0) = 0"
+            )
+            rows = _cached_rows(
+                ("hermes:get_threads:ids", tuple(str(i) for i in ids)),
+                db_path,
+                sql,
+                tuple(str(i) for i in ids),
+            )
+        else:
+            sql = _HERMES_THREAD_SELECT + """
+                WHERE COALESCE(s.hidden, 0) = 0
+                ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC
+                """
+            params: tuple = ()
+            if limit is not None:
+                sql += " LIMIT ?"
+                params = (int(limit),)
+            rows = _cached_rows(
+                ("hermes:get_threads", None if limit is None else int(limit)),
+                db_path,
+                sql,
+                params,
+            )
 
         now = time.time()
         return [_hermes_thread_from_row(row, now) for row in rows]
@@ -244,13 +311,11 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return 0
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM sessions s WHERE COALESCE(s.hidden, 0) = 0"
-            ).fetchone()
-        finally:
-            conn.close()
+        row = _cached_rows(
+            ("hermes:count_threads",),
+            db_path,
+            "SELECT COUNT(*) FROM sessions s WHERE COALESCE(s.hidden, 0) = 0",
+        )[0]
         return int(row[0] or 0)
 
     @staticmethod
@@ -274,23 +339,20 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                SELECT
-                    s.id, s.archived, s.pinned, s.last_read_at, s.ended_at, s.last_activity_at,
-                    (SELECT 1 FROM messages m
-                     WHERE m.session_id = s.id AND m.active = 1
-                       AND TRIM(COALESCE(m.content, '')) <> ''
-                     LIMIT 1) AS has_visible
-                FROM sessions s
-                WHERE COALESCE(s.hidden, 0) = 0
-                """
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = _cached_rows(
+            ("hermes:list_thread_flags",),
+            db_path,
+            """
+            SELECT
+                s.id, s.archived, s.pinned, s.last_read_at, s.ended_at, s.last_activity_at,
+                (SELECT 1 FROM messages m
+                 WHERE m.session_id = s.id AND m.active = 1
+                   AND TRIM(COALESCE(m.content, '')) <> ''
+                 LIMIT 1) AS has_visible
+            FROM sessions s
+            WHERE COALESCE(s.hidden, 0) = 0
+            """,
+        )
 
         now = time.time()
         flags: List[dict] = []
@@ -447,21 +509,18 @@ class AgyAdapter:
         db_path = AgyAdapter._summaries_db_path()
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                SELECT conversation_id, last_modified_time
-                FROM conversation_summaries
-                WHERE COALESCE(parent_conversation_id, '') = ''
-                ORDER BY last_modified_time DESC
-                LIMIT ?
-                """,
-                (int(limit),),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = _cached_rows(
+            ("agy:list_page_meta", int(limit)),
+            db_path,
+            """
+            SELECT conversation_id, last_modified_time
+            FROM conversation_summaries
+            WHERE COALESCE(parent_conversation_id, '') = ''
+            ORDER BY last_modified_time DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        )
         return [
             {
                 "id": f"agy:{row['conversation_id']}",
@@ -572,14 +631,12 @@ class AgyAdapter:
         )
         if not os.path.exists(db_path):
             return 0
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM conversation_summaries "
-                "WHERE COALESCE(parent_conversation_id, '') = ''"
-            ).fetchone()
-        finally:
-            conn.close()
+        row = _cached_rows(
+            ("agy:count_threads",),
+            db_path,
+            "SELECT COUNT(*) FROM conversation_summaries "
+            "WHERE COALESCE(parent_conversation_id, '') = ''",
+        )[0]
         return int(row[0] or 0)
 
     @staticmethod
@@ -594,18 +651,15 @@ class AgyAdapter:
         )
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                SELECT conversation_id, status, not_fully_idle
-                FROM conversation_summaries
-                WHERE COALESCE(parent_conversation_id, '') = ''
-                """
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = _cached_rows(
+            ("agy:list_thread_flags",),
+            db_path,
+            """
+            SELECT conversation_id, status, not_fully_idle
+            FROM conversation_summaries
+            WHERE COALESCE(parent_conversation_id, '') = ''
+            """,
+        )
         flags: List[dict] = []
         for row in rows:
             raw_status = (row["status"] or "").upper()
@@ -829,21 +883,19 @@ class OpenCodeAdapter:
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                SELECT id, time_updated
-                FROM session
-                WHERE parent_id IS NULL AND time_archived IS NULL
-                ORDER BY time_updated DESC
-                LIMIT ?
-                """,
-                (min(int(limit), OpenCodeAdapter.MAX_SESSIONS),),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = _cached_rows(
+            ("opencode:list_page_meta", int(limit)),
+            db_path,
+            """
+            SELECT id, time_updated
+            FROM session
+            WHERE parent_id IS NULL AND time_archived IS NULL
+            ORDER BY time_updated DESC
+            LIMIT ?
+            """,
+            (min(int(limit), OpenCodeAdapter.MAX_SESSIONS),),
+            timeout=5.0,
+        )
         return [
             {
                 "id": f"opencode:{row['id']}",
@@ -905,17 +957,16 @@ class OpenCodeAdapter:
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return 0
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        try:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM ("
-                "SELECT 1 FROM session "
-                "WHERE parent_id IS NULL AND time_archived IS NULL "
-                "LIMIT ?)",
-                (OpenCodeAdapter.MAX_SESSIONS,),
-            ).fetchone()
-        finally:
-            conn.close()
+        row = _cached_rows(
+            ("opencode:count_threads",),
+            db_path,
+            "SELECT COUNT(*) FROM ("
+            "SELECT 1 FROM session "
+            "WHERE parent_id IS NULL AND time_archived IS NULL "
+            "LIMIT ?)",
+            (OpenCodeAdapter.MAX_SESSIONS,),
+            timeout=5.0,
+        )[0]
         return int(row[0] or 0)
 
     @staticmethod
@@ -928,19 +979,18 @@ class OpenCodeAdapter:
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        try:
-            rows = conn.execute(
-                """
-                SELECT id FROM session
-                WHERE parent_id IS NULL AND time_archived IS NULL
-                ORDER BY time_updated DESC
-                LIMIT ?
-                """,
-                (OpenCodeAdapter.MAX_SESSIONS,),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = _cached_rows(
+            ("opencode:list_thread_flags",),
+            db_path,
+            """
+            SELECT id FROM session
+            WHERE parent_id IS NULL AND time_archived IS NULL
+            ORDER BY time_updated DESC
+            LIMIT ?
+            """,
+            (OpenCodeAdapter.MAX_SESSIONS,),
+            timeout=5.0,
+        )
         return [
             {
                 "id": f"opencode:{row[0]}",
