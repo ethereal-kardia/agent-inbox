@@ -1835,21 +1835,26 @@ class ReplyDispatcher:
         return getattr(proc, "returncode", None)
 
     @classmethod
-    def _store_finished_run(cls, run: RunRecord) -> None:
-        """終了した run を sqlite に残す（再起動後の完了通知の根拠）。"""
+    def _store_finished_run(cls, run: RunRecord, latest: bool = True) -> None:
+        """終了した run を sqlite に残す（再起動後の完了通知の根拠）。
+
+        latest=False は「より新しい run が既に最新行を持っている」場合で、
+        履歴（通知の差分取得用）だけを残し、スレッドごと1行の最新行は触らない。
+        """
         if cls._store is None or run.finished_at is None:
             return
         try:
-            cls._store.set_finished_run(
-                thread_id=run.thread_id,
-                agent=run.agent,
-                pid=run.pid,
-                started_at=run.started_at,
-                finished_at=run.finished_at,
-                exit_code=run.exit_code,
-                log_path=run.log_path,
-                cwd=run.cwd,
-            )
+            if latest:
+                cls._store.set_finished_run(
+                    thread_id=run.thread_id,
+                    agent=run.agent,
+                    pid=run.pid,
+                    started_at=run.started_at,
+                    finished_at=run.finished_at,
+                    exit_code=run.exit_code,
+                    log_path=run.log_path,
+                    cwd=run.cwd,
+                )
             cls._store.set_finished_run_history(
                 thread_id=run.thread_id,
                 agent=run.agent,
@@ -1875,6 +1880,7 @@ class ReplyDispatcher:
                 cls._active_procs.pop(thread_id, None)
             run = cls._runs.get(thread_id)
             finished_run: Optional[RunRecord] = None
+            record_latest = True
             if run is not None and run.proc is proc:
                 cls._clear_cancelling(thread_id, proc.pid)
                 run.finished_at = rec.get("exited_at") or time.time()
@@ -1882,8 +1888,46 @@ class ReplyDispatcher:
                 cls._last_runs[thread_id] = run
                 cls._runs.pop(thread_id, None)
                 finished_run = run
+                record_latest = True
+            elif run is None or run.proc is not proc:
+                # B105: 終了直後に同じスレッドへ次の run が載った。`is_running()` は
+                # poll() 済みの proc を `_active_procs` から即座に外すので、この reaper が
+                # ロックを取る前に `/reply` が入ると `_runs[thread_id]` は新しい run に
+                # 置き換わる（新しい run が既に終わって `_runs` から消えていることもある）。
+                # 従来はここで何もしなかったため、作成 run の完了が
+                # finished_runs / finished_run_history のどちらにも残らず、完了通知(N1)が
+                # 落ち、active_runs 行も残って再起動時に偽の完了が1件増えていた
+                # （dispatch 側の同型バグ B94 と同じ穴）。
+                latest_rec = cls._last_runs.get(thread_id)
+                if latest_rec is not None and latest_rec.pid == int(proc.pid):
+                    # 既にこの run が記録済み（一覧に現れる前の終了を _bind_created_run が
+                    # 記録した場合）。履歴を二重に積まない＝通知も重複させない。
+                    finished_run = None
+                    record_latest = False
+                else:
+                    orphan = RunRecord(
+                        thread_id=thread_id,
+                        agent=rec.get("agent") or (run.agent if run is not None else ""),
+                        pid=int(proc.pid),
+                        started_at=rec["started_at"],
+                        log_path=rec.get("log_path") or (run.log_path if run is not None else ""),
+                        cwd=rec.get("cwd") or (run.cwd if run is not None else ""),
+                        proc=proc,
+                    )
+                    orphan.finished_at = rec.get("exited_at") or time.time()
+                    orphan.exit_code = (
+                        rec.get("exit_code")
+                        if rec.get("exit_code") is not None
+                        else cls._proc_exit_code(proc)
+                    )
+                    cls._clear_cancelling(thread_id, proc.pid)
+                    if latest_rec is None:
+                        # まだ誰も終了記録を持っていない時だけ最新行にする
+                        cls._last_runs[thread_id] = orphan
+                    finished_run = orphan
+                    record_latest = cls._last_runs.get(thread_id) is orphan
         if finished_run is not None:
-            cls._store_finished_run(finished_run)
+            cls._store_finished_run(finished_run, latest=record_latest)
             if cls._store is not None:
                 try:
                     cls._store.delete_active_run_if_pid(thread_id, proc.pid)

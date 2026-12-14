@@ -361,6 +361,17 @@
   → 以後の reply/キューが 409 で詰まらない」を3件で固定。reply/queue のバイナリ不在 503 も2件追加。
   `test_cancel_escalation_spawned.py` / `test_reply_queue_error_paths.py` 新規6件。
 
+- [x] **B105 (bridge) 作成 run の終了が後から載った run に食われて完了通知が落ちる（継続モードで発見・N1/N2）**:
+  `_finalize_created_run()` は `run.proc is proc` の時だけ終了を記録していたが、`is_running()` は
+  poll() 済みの proc を `_active_procs` から即座に外すため、プロセス終了直後〜reaper がロックを取る
+  までの window に `/reply` が入ると `_runs[thread_id]` が新しい run に置き換わり（または既に終了して
+  消え）、作成 run の完了が `finished_runs` / `finished_run_history` のどちらにも残らなかった
+  （実測: 新規3テスト 3 failed。完了通知0件＋`active_runs` 行が残り、再起動時に B82 経由で
+  exit_code=null の偽の完了が1件増える）。dispatch 側の同型バグ B94 と同じ穴。
+  置き換え/消滅時は `RunRecord` を組み立てて履歴だけ残し（最新行はより新しい run に譲る）、
+  pid 一致で `active_runs` 行を消す。`_bind_created_run` が先に記録した run は二重に積まない。
+  pytest 3件（`test_created_run_reap_replaced.py`）＋隔離 :8766 E2E。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
