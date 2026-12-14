@@ -608,6 +608,16 @@ fun resolveReplyRoute(isRunActive: Boolean): ReplyRoute =
     if (isRunActive) ReplyRoute.ENQUEUE else ReplyRoute.SEND_NOW
 
 /**
+ * bridge の `/reply` が 409 を返した時の扱い（B107）。
+ *
+ * 端末が持っている実行中判定（詳細の status / runStatus）は、別端末が始めた run や
+ * 詳細取得〜送信のあいだに始まった run を拾えず古いままになる。その状態で
+ * `SEND_NOW` すると bridge は二重 dispatch 防止のため 409 で拒否するので、
+ * 指示を捨てずにキューへ積み直す（N2）。409 以外は従来どおりエラー表示。
+ */
+fun shouldQueueAfterReplyConflict(statusCode: Int?): Boolean = statusCode == 409
+
+/**
  * ライブ追跡を続けるべきか。run が終わってもキューが残っていれば
  * bridge が自動で次を dispatch するので、監視を打ち切らない。
  */

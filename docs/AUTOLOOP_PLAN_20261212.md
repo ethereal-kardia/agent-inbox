@@ -380,6 +380,14 @@
   要求を1件保留し、`authFlow` の初回 emit で保留を優先して開く（無ければ従来の `restoreLastThread`）。
   一覧へ戻る（null）は保留を破棄。JUnit 7件追加。
 
+- [x] **B107 (android) 実行中判定が古い時に返信が 409 で消える（継続モードで発見・N2）**:
+  端末の `isRunActive` は詳細の `status` と runStatus だけを見るため、別端末が始めた run や
+  詳細取得〜送信のあいだに始まった run を拾えず `SEND_NOW` を選ぶ。bridge は二重 dispatch 防止で
+  `/reply` を 409 にするので、指示が積まれずエラー表示だけで消えていた
+  （実測: 隔離 TestClient で `detail.status=idle` → 先行 run 開始 → 後続 `/reply` **409**・
+  `GET /queue total=0`）。`shouldQueueAfterReplyConflict(409)` を追加し、送信失敗が 409 の時だけ
+  `/queue` へ積み直す。JUnit 6件追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

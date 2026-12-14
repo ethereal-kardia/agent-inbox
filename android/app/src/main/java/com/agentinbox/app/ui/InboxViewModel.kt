@@ -16,6 +16,7 @@ import com.agentinbox.app.data.ThemeMode
 import com.agentinbox.app.data.AppVersionInfo
 import com.agentinbox.app.data.AuthConfig
 import com.agentinbox.app.data.BridgeApiClient
+import com.agentinbox.app.data.ApiException
 import com.agentinbox.app.data.BridgeHealthResponse
 import com.agentinbox.app.data.ModelOption
 import com.agentinbox.app.data.normalizeAgentName
@@ -32,6 +33,7 @@ import com.agentinbox.app.data.ContextUsageResponse
 import com.agentinbox.app.data.ReplyRoute
 import com.agentinbox.app.data.ThreadQueueResponse
 import com.agentinbox.app.data.resolveReplyRoute
+import com.agentinbox.app.data.shouldQueueAfterReplyConflict
 import com.agentinbox.app.data.shouldKeepPolling
 import com.agentinbox.app.data.ThreadStatsResponse
 import com.agentinbox.app.data.ThreadSummary
@@ -1169,8 +1171,20 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 startReplyPolling(threadId, prevCount)
             }.onFailure { err ->
-                _uiState.update { it.copy(isSendingReply = false) }
-                handleApiError(err)
+                // 端末の実行中判定が古いだけなら、指示を捨てずにキューへ回す（B107）。
+                // bridge は二重 dispatch 防止のため /reply を 409 で拒否する。
+                if (err is ApiException && shouldQueueAfterReplyConflict(err.code)) {
+                    enqueueReply(
+                        auth = auth,
+                        threadId = threadId,
+                        composed = composed,
+                        detail = detail,
+                        clearDraft = clearDraft
+                    )
+                } else {
+                    _uiState.update { it.copy(isSendingReply = false) }
+                    handleApiError(err)
+                }
             }
         }
     }
