@@ -1748,10 +1748,15 @@ def rewind_thread(
     # （ロック外で見ると pop 済み・spawn 中の dispatch を「キュー空・proc なし」と
     # 誤認し、切り詰め後にその run が書き込む）。
     if not RunQueue.hold_if_idle(thread_id):
+        # B156: hold_if_idle は「キュー残あり」に加えて「既に別の rewind が実行中」も
+        # False で返す。並行 rewind は cancel の2重実行（即 SIGKILL）と切り詰めの
+        # 競合を招くため、理由を分けて 409 で拒否する。
         raise HTTPException(
             status_code=409,
             detail=(
-                "Cannot rewind while queued instructions are pending; "
+                "Cannot rewind: another rewind is already in progress"
+                if RunQueue.is_held(thread_id)
+                else "Cannot rewind while queued instructions are pending; "
                 "cancel the queued items first"
             ),
         )

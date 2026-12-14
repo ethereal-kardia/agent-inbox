@@ -3775,9 +3775,17 @@ class RunQueue:
         切り詰め後のセッションへ書き込んでいた（B79/B120 と同じ競合）。
         同じロックを取ることで in-flight の dispatch が proc を登録し終わるまで待ち、
         その run を cancel 対象にできる。キューが残っていれば保留は立てず False。
+
+        B156: 既に hold 中のスレッド（＝先に rewind が走っている）では False を返す。
+        ここを見ないと同時に入った2本目の rewind も hold を成立させ、cancel が2重に
+        実行される（2本目は同じ run への2回目と判定され即 SIGKILL＝CLI の graceful
+        shutdown を飛ばす）。さらに先に終わった方の finally が hold を解除して
+        後続の rewind 処理中にキューを流し、切り詰めと競合する（B120/B154 の再発）。
         """
         lock = cls._thread_lock(thread_id)
         with lock:
+            if cls.is_held(thread_id):
+                return False
             if cls.count(thread_id) > 0:
                 return False
             cls.hold_dispatch(thread_id)
