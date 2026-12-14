@@ -2,6 +2,7 @@ import os
 import json
 import sqlite3
 import secrets
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,10 +29,40 @@ def default_state_db_path() -> str:
         return str(legacy_path)
     return str(Path.home() / ".local" / "share" / "agent-inbox" / "bridge_state.db")
 
+
+def repo_state_db_path() -> Path:
+    """リポジトリ内の本番DB（テストが絶対に触ってはいけないパス）。"""
+    return Path(__file__).resolve().parent.parent / "bridge_state.db"
+
+
+def running_under_pytest() -> bool:
+    """このプロセスが pytest 配下か（テスト用の安全弁の判定に使う）。"""
+    return "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules
+
+
+class ProductionStateDbInTestsError(RuntimeError):
+    """pytest 配下で本番DB（bridge/bridge_state.db）を開こうとした時のエラー。"""
+
+
 class StateStore:
     def __init__(self, db_path: str = None):
         if db_path is None:
             db_path = default_state_db_path()
+        # テストが本番DBへ書くのを型で止める（実測 2026-12-14: env を設定しない
+        # テストが 35 ファイルあり、pytest を1回流すたびに paired_devices が増えて
+        # 240行中 227行が test-device/Android、finished_run_history の 20行が
+        # pytest の tmp ログを指していた）。env を設定し忘れたテストは
+        # ここで即座に落ちる（黙って本番DBを汚さない）。
+        if running_under_pytest():
+            try:
+                resolved = Path(db_path).expanduser().resolve()
+            except OSError:
+                resolved = Path(db_path)
+            if resolved == repo_state_db_path():
+                raise ProductionStateDbInTestsError(
+                    "refusing to open the production state DB under pytest: "
+                    f"{db_path} (set AGENT_INBOX_STATE_DB to a temp path)"
+                )
         self.db_path = db_path
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         with sqlite3.connect(self.db_path) as conn:

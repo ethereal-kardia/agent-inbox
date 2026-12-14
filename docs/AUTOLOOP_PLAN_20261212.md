@@ -418,6 +418,16 @@
   exit_code=-15 を返し failed()=true＝失敗文面）。シグナル由来の終了コード（-15/-9/130/137/143）を
   `notificationKind()` で `INTERRUPTED` として扱い、「エージェント停止」通知にする。JUnit 9件。
 
+- [x] **B113 (bridge) pytest が本番DB(bridge_state.db)を汚染する（継続モードで発見・N1/端末管理）**:
+  `default_state_db_path()` は env 未設定時にリポジトリ内の本番DBへフォールバックし、`AGENT_INBOX_STATE_DB` を
+  設定していないテストが35ファイルあった。実測（2026-12-14）: 本番 `paired_devices` 240行のうち227行が
+  `test-device`(121)/`Android`(106)、`finished_run_history` の20行が pytest の tmp ログを指し、
+  存在しない `hermes:h1` の完了が通知差分に混ざっていた（アプリの「接続端末」がテスト端末で埋まる）。
+  ガードを入れて full pytest を回すと **5 failed**（test_bridge の pair 3件 / test_security_audit の pair 1件 /
+  test_queue_adopted_resume 1件）＝この5本が本番DBへ書いていた。`conftest.py` でテスト収集前に
+  状態DB/検索DBを一時ディレクトリへ隔離し、`StateStore` は pytest 配下で本番DBを開こうとしたら
+  `ProductionStateDbInTestsError` を投げる（二重の安全弁）。pytest 6件追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
