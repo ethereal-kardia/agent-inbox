@@ -465,6 +465,12 @@ def _find_thread(thread_id: str) -> Optional[ThreadSummary]:
     elif thread_id.startswith("agy:"):
         threads = AgyAdapter.get_threads()
     elif thread_id.startswith("opencode:"):
+        session_id = thread_id.split(":", 1)[1]
+        # B98: opencode も単票（主キー）で読む。従来は一覧（最大200セッション×part 集計、
+        # 実測 p50 56.5ms）を毎回回していて、LIMIT 200 から外れたセッションは 404 だった。
+        fast = OpenCodeAdapter.get_thread(session_id)
+        if fast is not None and not _pending_bindings_exist():
+            return fast
         threads = OpenCodeAdapter.get_threads()
     else:
         return None

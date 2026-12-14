@@ -295,6 +295,14 @@
   pytest 2件（既定は thinking/tool 除外で2件、include 時は4件）＋隔離 :8766 実測
   （修正後 `message_count=23` / 11,382文字、include 時 `45` / 12,876文字）。
 
+- [x] **B98 (bridge) opencode の単票取得が一覧相当のコストを払い、一覧200件外のスレッドが404（継続モードで発見・性能/バグ）**:
+  `_find_thread` の主キー検索は hermes だけ（B91）で、opencode は毎回 `OpenCodeAdapter.get_threads()`
+  （最大200セッション×part 集計）を回していた（実DBコピー・隔離 :8766 実測: detail p50 56.5ms / queue 54.5ms。
+  hermes は 5.9ms）。さらに一覧の `LIMIT 200` から外れたセッションは DB に実在しても detail/cancel が 404 だった。
+  `OpenCodeAdapter.get_thread(session_id)`（一覧と同じ SELECT・同じ変換を `_threads_from_rows` に集約）を追加し、
+  `_find_thread` の高速経路に載せる（pending 紐付けが残っている間は従来どおり全列挙）。pytest 7件＋隔離 :8766 実測
+  （detail 5.7ms / queue 3.9ms、cap 外セッションの detail・cancel が 200）。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

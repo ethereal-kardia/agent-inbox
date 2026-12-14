@@ -462,82 +462,68 @@ class OpenCodeAdapter:
         return ""
 
     @staticmethod
-    def get_threads() -> List[ThreadSummary]:
-        db_path = OpenCodeAdapter._db_path()
-        if not os.path.exists(db_path):
+    def _threads_from_rows(conn, rows) -> List[ThreadSummary]:
+        """session 行（一覧 or 単票）から ThreadSummary を組み立てる（B98）。
+
+        一覧・単票で同じ SELECT と同じ変換を使うため、ここに集約する。
+        """
+        if not rows:
             return []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                SELECT id, title, directory, time_created, time_updated
-                FROM session
-                WHERE parent_id IS NULL AND time_archived IS NULL
-                ORDER BY time_updated DESC
-                LIMIT ?
-                """,
-                (OpenCodeAdapter.MAX_SESSIONS,),
-            ).fetchall()
-            if not rows:
-                return []
-            ids = [str(r["id"]) for r in rows]
-            placeholders = ",".join("?" for _ in ids)
+        ids = [str(r["id"]) for r in rows]
+        placeholders = ",".join("?" for _ in ids)
 
-            # 全メッセージ/全パーツの JSON を Python で解析すると O(メッセージ数+パーツ数) の
-            # コストになるため、role/type/text の判定は SQLite の JSON1 に任せ、
-            # 必要な行（スレッドごとに最新の assistant テキスト・最古の user テキスト）だけを
-            # 取り出してからパースする。
-            role_expr = "json_extract(m.data, '$.role')"
-            msg_counts: Dict[str, int] = {
-                str(r["session_id"]): int(r["c"])
-                for r in conn.execute(
-                    f"SELECT session_id, COUNT(*) AS c FROM message WHERE session_id IN ({placeholders}) GROUP BY session_id",
-                    ids,
-                )
-            }
-
-            last_text: Dict[str, str] = {}
-            first_user: Dict[str, str] = {}
-            for p in conn.execute(
-                f"""
-                WITH ranked AS (
-                    SELECT
-                        p.session_id AS sid,
-                        p.data AS part_data,
-                        {role_expr} AS role,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY p.session_id, {role_expr}
-                            ORDER BY
-                                CASE WHEN {role_expr} = 'user' THEN p.time_created END ASC,
-                                CASE WHEN {role_expr} = 'assistant' THEN p.time_created END DESC
-                        ) AS rn
-                    FROM part p
-                    JOIN message m ON m.id = p.message_id
-                    WHERE p.session_id IN ({placeholders})
-                      AND json_valid(p.data)
-                      AND json_valid(m.data)
-                      AND json_extract(p.data, '$.type') = 'text'
-                      AND {role_expr} IN ('user', 'assistant')
-                      AND typeof(json_extract(p.data, '$.text')) = 'text'
-                      AND TRIM(json_extract(p.data, '$.text')) <> ''
-                )
-                SELECT sid, role, part_data FROM ranked WHERE rn = 1
-                """,
+        # 全メッセージ/全パーツの JSON を Python で解析すると O(メッセージ数+パーツ数) の
+        # コストになるため、role/type/text の判定は SQLite の JSON1 に任せ、
+        # 必要な行（スレッドごとに最新の assistant テキスト・最古の user テキスト）だけを
+        # 取り出してからパースする。
+        role_expr = "json_extract(m.data, '$.role')"
+        msg_counts: Dict[str, int] = {
+            str(r["session_id"]): int(r["c"])
+            for r in conn.execute(
+                f"SELECT session_id, COUNT(*) AS c FROM message WHERE session_id IN ({placeholders}) GROUP BY session_id",
                 ids,
-            ):
-                sid = str(p["sid"])
-                text = OpenCodeAdapter._extract_text(OpenCodeAdapter._parse_json(p["part_data"]))
-                if not text.strip():
-                    continue
-                if p["role"] == "assistant":
-                    # 最新の assistant テキスト（スニペット用）
-                    last_text[sid] = text
-                else:
-                    # 最古の user テキスト（タイトル未設定時のタイトル用）
-                    first_user[sid] = text
-        finally:
-            conn.close()
+            )
+        }
+
+        last_text: Dict[str, str] = {}
+        first_user: Dict[str, str] = {}
+        for p in conn.execute(
+            f"""
+            WITH ranked AS (
+                SELECT
+                    p.session_id AS sid,
+                    p.data AS part_data,
+                    {role_expr} AS role,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.session_id, {role_expr}
+                        ORDER BY
+                            CASE WHEN {role_expr} = 'user' THEN p.time_created END ASC,
+                            CASE WHEN {role_expr} = 'assistant' THEN p.time_created END DESC
+                    ) AS rn
+                FROM part p
+                JOIN message m ON m.id = p.message_id
+                WHERE p.session_id IN ({placeholders})
+                  AND json_valid(p.data)
+                  AND json_valid(m.data)
+                  AND json_extract(p.data, '$.type') = 'text'
+                  AND {role_expr} IN ('user', 'assistant')
+                  AND typeof(json_extract(p.data, '$.text')) = 'text'
+                  AND TRIM(json_extract(p.data, '$.text')) <> ''
+            )
+            SELECT sid, role, part_data FROM ranked WHERE rn = 1
+            """,
+            ids,
+        ):
+            sid = str(p["sid"])
+            text = OpenCodeAdapter._extract_text(OpenCodeAdapter._parse_json(p["part_data"]))
+            if not text.strip():
+                continue
+            if p["role"] == "assistant":
+                # 最新の assistant テキスト（スニペット用）
+                last_text[sid] = text
+            else:
+                # 最古の user テキスト（タイトル未設定時のタイトル用）
+                first_user[sid] = text
 
         threads: List[ThreadSummary] = []
         for row in rows:
@@ -566,6 +552,57 @@ class OpenCodeAdapter:
                 )
             )
         return threads
+
+    @staticmethod
+    def get_threads() -> List[ThreadSummary]:
+        db_path = OpenCodeAdapter._db_path()
+        if not os.path.exists(db_path):
+            return []
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, title, directory, time_created, time_updated
+                FROM session
+                WHERE parent_id IS NULL AND time_archived IS NULL
+                ORDER BY time_updated DESC
+                LIMIT ?
+                """,
+                (OpenCodeAdapter.MAX_SESSIONS,),
+            ).fetchall()
+            return OpenCodeAdapter._threads_from_rows(conn, rows)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def get_thread(session_id: str) -> Optional[ThreadSummary]:
+        """1セッションだけを主キーで読む（一覧と同じ SELECT・同じ変換。B98）。
+
+        B98: `_find_thread` の単票検索は hermes だけだったため、opencode の
+        詳細/メッセージ/返信/キュー/state PATCH/cancel/rewind が毎回
+        「最大200セッション×part 集計」の一覧相当コストを払っていた
+        （実DBコピー・隔離 :8766 実測 p50 56.5ms）。さらに一覧の LIMIT 200 から
+        外れたセッションは DB に実在しても 404 になり、cancel もできなかった。
+        """
+        db_path = OpenCodeAdapter._db_path()
+        if not os.path.exists(db_path):
+            return None
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                """
+                SELECT id, title, directory, time_created, time_updated
+                FROM session
+                WHERE id = ? AND parent_id IS NULL AND time_archived IS NULL
+                """,
+                (session_id,),
+            ).fetchone()
+            threads = OpenCodeAdapter._threads_from_rows(conn, [row] if row else [])
+        finally:
+            conn.close()
+        return threads[0] if threads else None
 
     @staticmethod
     def get_messages(session_id: str) -> List[ThreadMessage]:
