@@ -3,6 +3,7 @@ import json
 import sqlite3
 import secrets
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,49 @@ from .models import ThreadStatePatch
 
 EXEC_POLICIES = ("yolo", "standard", "readonly")
 DEFAULT_EXEC_POLICY = "yolo"
+
+# --- B133: thread_states のオーバーレイを DB 版つきでメモ化する ---------------------
+# アプリは20秒ごとに `/threads?limit=150` `/stats` `/labels` を叩く。3つとも冒頭で
+# `get_all_thread_states()`（357行を読み捨て・json.loads 357回・dict 構築）を払っており、
+# 実DBでは 1リクエストあたり p50 1.20ms（in-process 実測）＝1リフレッシュで約 3.6ms。
+# DB が1バイトも変わっていない20秒周期のポーリングでも同じだけ払っていた。
+# adapters.py の B128/B130/B132 と同じ考え方で、SQL の結果を「DB と WAL の版」を
+# キーにプロセス内へ保持する。版はクエリを投げる**前**に読む（後から書き込みが入った
+# 場合は次回ミスして読み直す＝安全側）。
+# 値は state_store の外へ渡す時にトップレベルの dict をコピーする（呼び出し側が
+# キーを足しても内部キャッシュを壊さない）。内側の値 dict は共有なので変更禁止。
+_STATES_CACHE_LOCK = threading.Lock()
+_STATES_CACHE: dict[str, tuple] = {}
+
+
+def _file_version(db_path: str) -> tuple:
+    """DB と WAL の (inode, mtime_ns, size)。他プロセスの書き込みを検出する版番号。
+
+    WAL モードの DB は1接続ごとに 0 バイトの `-wal` を作って最後の接続で消す
+    （StateStore は1リクエストごとに接続を開閉する）。その増減を版の変化と
+    取り違えると毎リクエストでキャッシュが落ちる（実測: /stats を直叩きした時の
+    26/27 回がミス）ので、0 バイトの WAL は「無い」と同じに扱う。
+    実際の書き込みは WAL にフレームが追記され size>0 になるか、checkpoint で
+    DB 本体の mtime/size が変わるので、どちらかで必ず検出できる。
+    """
+    version = []
+    for path in (db_path, f"{db_path}-wal"):
+        try:
+            st = os.stat(path)
+        except OSError:
+            version.append(None)
+            continue
+        if path.endswith("-wal") and st.st_size == 0:
+            version.append(None)
+            continue
+        version.append((st.st_ino, st.st_mtime_ns, st.st_size))
+    return tuple(version)
+
+
+def clear_thread_states_cache() -> None:
+    """オーバーレイのメモ化を捨てる（DB差し替え・テスト用）。"""
+    with _STATES_CACHE_LOCK:
+        _STATES_CACHE.clear()
 
 
 def _normalize_exec_policy(value) -> str:
@@ -297,6 +341,20 @@ class StateStore:
             return None
 
     def get_all_thread_states(self) -> dict[str, dict]:
+        """全スレッドの状態オーバーレイ（DB 版が同じ間は前回の結果を返す・B133）。"""
+        cache_key = os.path.abspath(os.path.expanduser(self.db_path))
+        # 版はクエリの**前**に読む（クエリ後に書き込みが入った場合も次回ミスする）
+        version = _file_version(cache_key)
+        with _STATES_CACHE_LOCK:
+            hit = _STATES_CACHE.get(cache_key)
+        if hit is not None and hit[0] == version:
+            return dict(hit[1])
+        result = self._query_all_thread_states()
+        with _STATES_CACHE_LOCK:
+            _STATES_CACHE[cache_key] = (version, result)
+        return dict(result)
+
+    def _query_all_thread_states(self) -> dict[str, dict]:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute(
                 "SELECT thread_id, unread, starred, archived, labels_json, updated_at, pinned, custom_title, note, snooze_until, exec_policy FROM thread_states"
