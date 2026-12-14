@@ -4,6 +4,7 @@ import re
 import sqlite3
 import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional, List, Dict, Tuple, Set
 from .models import ThreadSummary
@@ -167,7 +168,7 @@ def search_hermes_term(term: str, db_path: Optional[str] = None) -> Dict[str, st
             FROM messages
             WHERE active = 1
               AND role IN ('user', 'assistant', 'gemini')
-              AND lower(content) LIKE ? ESCAPE '\\'
+              AND content LIKE ? ESCAPE '\\'
             ORDER BY id DESC
             """,
             (_like_pattern(term),)
@@ -452,7 +453,7 @@ class AgySearchIndex:
                     """
                     SELECT conversation_id, content
                     FROM agy_docs
-                    WHERE lower(content) LIKE ? ESCAPE '\\'
+                    WHERE content LIKE ? ESCAPE '\\'
                     ORDER BY id DESC
                     """,
                     (_like_pattern(term),)
@@ -499,9 +500,13 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
         try:
+            # B141: 時間順の並び替えは軽量な rowid だけで行い、json_extract は並び替え後に実行する
+            # （旧実装は 17MB の data を含む行を並び替えてから text を展開していた）
             rows = conn.execute(
-                "SELECT session_id, json_extract(data, '$.text') FROM part WHERE data LIKE ? "
-                "ORDER BY time_created DESC LIMIT 2000",
+                "SELECT p.session_id, json_extract(p.data, '$.text') "
+                "FROM (SELECT rowid AS rid FROM part WHERE data LIKE ? "
+                "ORDER BY time_created DESC LIMIT 2000) t "
+                "JOIN part p ON p.rowid = t.rid",
                 (f"%{term}%",),
             ).fetchall()
         finally:
@@ -513,8 +518,10 @@ def search_opencode_term(term: str, db_path: Optional[str] = None) -> Dict[str, 
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
             try:
                 raw_rows = conn.execute(
-                    "SELECT session_id, data FROM part WHERE data LIKE ? "
-                    "ORDER BY time_created DESC LIMIT 2000",
+                    "SELECT p.session_id, p.data "
+                    "FROM (SELECT rowid AS rid FROM part WHERE data LIKE ? "
+                    "ORDER BY time_created DESC LIMIT 2000) t "
+                    "JOIN part p ON p.rowid = t.rid",
                     (f"%{term}%",),
                 ).fetchall()
             finally:
@@ -546,6 +553,34 @@ class ThreadSearchMatches:
         self.terms = terms
         self.matched_ids = matched_ids
         self.best_body_hit = best_body_hit
+
+
+# B141: 検索ホットパスの本文検索は 3 エージェントに独立であり、SQLite の処理中は GIL を離す。
+# 毎タームで並行に実行し、合流には従来通り "hermes" -> "opencode" -> "agy" の順で重ねる。
+_SEARCH_EXECUTOR: Optional[ThreadPoolExecutor] = None
+
+
+def _get_search_executor() -> ThreadPoolExecutor:
+    global _SEARCH_EXECUTOR
+    if _SEARCH_EXECUTOR is None:
+        _SEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="inbox-search")
+    return _SEARCH_EXECUTOR
+
+
+def _search_body_hits(term: str, enabled_agents: Set[str], active_agy_index) -> Dict[str, str]:
+    """3 エージェントの本文検索を並行に実行し、旧来の順番でまとめる。"""
+    executor = _get_search_executor()
+    futures = []
+    if "hermes" in enabled_agents:
+        futures.append(executor.submit(search_hermes_term, term))
+    if "opencode" in enabled_agents:
+        futures.append(executor.submit(search_opencode_term, term))
+    if active_agy_index is not None:
+        futures.append(executor.submit(active_agy_index.search_term, term, None, False))
+    body_hits: Dict[str, str] = {}
+    for fut in futures:
+        body_hits.update(fut.result())
+    return body_hits
 
 
 def search_thread_matches(
@@ -585,15 +620,7 @@ def search_thread_matches(
         meta_hits = {t.id for t in threads if term in meta_norm[t.id]}
 
         # Search body content
-        body_hits = {}
-        if "hermes" in enabled_agents:
-            body_hits.update(search_hermes_term(term))
-
-        if "opencode" in enabled_agents:
-            body_hits.update(search_opencode_term(term))
-
-        if active_agy_index is not None:
-            body_hits.update(active_agy_index.search_term(term, auto_sync=False))
+        body_hits = _search_body_hits(term, enabled_agents, active_agy_index)
 
         # Combine hits
         term_hits = meta_hits.union(set(body_hits.keys()))
