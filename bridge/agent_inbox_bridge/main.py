@@ -1,4 +1,6 @@
+from collections import OrderedDict
 from contextlib import asynccontextmanager
+import gzip
 import hashlib
 import json
 import os
@@ -6,6 +8,7 @@ import re
 import socket
 import ipaddress
 import subprocess
+import threading
 import time
 import shutil
 from datetime import datetime, timezone
@@ -14,7 +17,7 @@ from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 
 from .adapters import (
@@ -236,6 +239,67 @@ app.add_middleware(
     thread_minimum_size=64 * 1024,
     exclude_content_types=_JSON_GZIP_EXCLUDED_CONTENT_TYPES,
 )
+
+
+# --- B152: JSON 応答の gzip 済み本文を内容ハッシュで使い回す ----------------------
+# アプリは 20 秒ごとに同じ一覧（105KB）を、実行中は 2.5 秒ごとに詳細（135〜200KB）を
+# 取得する。B131 で転送量は 1/4 になったが、サーバは毎回 compresslevel=6 で
+# 同じ本文を圧縮し直していた（実測: 一覧 2.5ms / 詳細 200KB 6.7ms）。
+# 本文（応答モデルの JSON）は従来どおり毎回組み立てる（DB版・状態・時刻依存の
+# ステータスは既存キャッシュが解決する）ので、応答の意味は一切変わらない。
+# 内容ハッシュが同じ時だけ gzip 済みバイト列を使い回し、解凍後は無圧縮とバイト一致。
+_GZIP_BODY_CACHE: "OrderedDict[bytes, bytes]" = OrderedDict()
+_GZIP_BODY_CACHE_LOCK = threading.Lock()
+_GZIP_BODY_CACHE_MAX = 16
+
+
+def clear_gzip_body_cache() -> None:
+    with _GZIP_BODY_CACHE_LOCK:
+        _GZIP_BODY_CACHE.clear()
+
+
+def _accepts_gzip(request: Optional[Request]) -> bool:
+    if request is None:
+        return False
+    header = request.headers.get("accept-encoding", "")
+    for part in header.split(","):
+        token = part.split(";")[0].strip().lower()
+        if token not in ("gzip", "*"):
+            continue
+        params = part.lower().replace(" ", "")
+        if "q=0" in params:
+            continue
+        return True
+    return False
+
+
+def _gzip_compressed_body(body: bytes) -> bytes:
+    key = hashlib.sha256(body).digest()
+    with _GZIP_BODY_CACHE_LOCK:
+        hit = _GZIP_BODY_CACHE.get(key)
+        if hit is not None:
+            _GZIP_BODY_CACHE.move_to_end(key)
+            return hit
+    packed = gzip.compress(body, compresslevel=6, mtime=0)
+    with _GZIP_BODY_CACHE_LOCK:
+        if len(_GZIP_BODY_CACHE) >= _GZIP_BODY_CACHE_MAX:
+            _GZIP_BODY_CACHE.popitem(last=False)
+        _GZIP_BODY_CACHE[key] = packed
+    return packed
+
+
+def _json_response(response_model, request: Optional[Request]) -> Response:
+    """応答モデルを JSON にして返す（大きな本文の gzip は内容が同じなら使い回す）。"""
+    body = response_model.model_dump_json().encode("utf-8")
+    if len(body) >= 1024 and _accepts_gzip(request):
+        packed = _gzip_compressed_body(body)
+        # Content-Encoding を付けて返すと GZipMiddleware は二重圧縮せず素通しする。
+        return Response(
+            content=packed,
+            media_type="application/json",
+            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+        )
+    return Response(content=body, media_type="application/json")
 
 
 def get_state_store() -> StateStore:
@@ -1072,6 +1136,7 @@ def list_threads(
     include_snoozed: bool = True,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    request: Request = None,
     _auth=Depends(authenticate_user),
 ):
     store = get_state_store()
@@ -1111,11 +1176,14 @@ def list_threads(
             total += AgyAdapter.count_threads()
         if "opencode" in enabled:
             total += OpenCodeAdapter.count_threads()
-        return ThreadListResponse(
-            items=items_all[offset : offset + limit],
-            total=total,
-            limit=limit,
-            offset=offset,
+        return _json_response(
+            ThreadListResponse(
+                items=items_all[offset : offset + limit],
+                total=total,
+                limit=limit,
+                offset=offset,
+            ),
+            request,
         )
 
     raw_threads = _load_raw_threads(enabled)
@@ -1207,7 +1275,7 @@ def list_stale_threads(
 
 
 @app.get("/api/v1/threads/{thread_id}", response_model=ThreadDetail)
-def get_thread(thread_id: str, _auth=Depends(authenticate_user)):
+def get_thread(thread_id: str, request: Request, _auth=Depends(authenticate_user)):
     summary = _find_thread(thread_id)
     if not summary:
         raise HTTPException(status_code=404, detail="Thread not found")
@@ -1216,12 +1284,15 @@ def get_thread(thread_id: str, _auth=Depends(authenticate_user)):
 
     messages = _load_thread_messages(summary)
 
-    return ThreadDetail(**summary.model_dump(), messages=messages)
+    return _json_response(
+        ThreadDetail(**summary.model_dump(), messages=messages), request
+    )
 
 
 @app.get("/api/v1/threads/{thread_id}/messages", response_model=ThreadMessagesResponse)
 def get_thread_messages(
     thread_id: str,
+    request: Request,
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     include_thinking: bool = True,
@@ -1258,13 +1329,16 @@ def get_thread_messages(
     total = len(messages)
     items = messages[offset : offset + limit]
     has_more = (offset + len(items)) < total
-    return ThreadMessagesResponse(
-        thread_id=thread_id,
-        items=items,
-        total=total,
-        limit=limit,
-        offset=offset,
-        has_more=has_more,
+    return _json_response(
+        ThreadMessagesResponse(
+            thread_id=thread_id,
+            items=items,
+            total=total,
+            limit=limit,
+            offset=offset,
+            has_more=has_more,
+        ),
+        request,
     )
 
 
