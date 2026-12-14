@@ -467,6 +467,14 @@
   各アダプタに `list_thread_flags()`（`visible_message_count` の COUNT を EXISTS に置換・本文を読まない）を追加し、
   `/stats` `/labels` を軽量経路へ。**30.3ms / 25.3ms（5.5倍 / 7.1倍）**、値は旧実装と完全一致。pytest 7件追加・410 passed。
 
+- [x] **B120 (bridge) rewind のキューガードが一発判定で、cancel 待ちに始まった run と競合する（継続モードで発見・N2）**:
+  `POST /threads/{id}/rewind` の `RunQueue.count()` チェックは cancel の前に1回だけなので、
+  「cancel → 実終了待ち（最大8秒）」の窓に積まれた指示を reaper が自動 dispatch し、そのターンごと
+  切り詰めていた（実測: 偽hermes TestClient で **200 removed_count=3**、走ったキュー項目の書き込みが消える）。
+  `RunQueue.hold_dispatch()` で rewind 中だけそのスレッドの新規 dispatch を保留し（`pump` は項目を残して
+  no-op、`/reply` は 409）、待ちの間に積まれたら DB を触らず 409。`finally` で解除＋pump で続行。
+  pytest 3件追加・413 passed。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

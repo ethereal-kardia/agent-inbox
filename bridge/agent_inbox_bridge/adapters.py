@@ -2964,7 +2964,27 @@ class RunQueue:
     _lock = threading.Lock()
     _items: Dict[str, List[QueueItem]] = {}
     _thread_locks: Dict[str, threading.Lock] = {}
+    # B120: rewind（cancel→実終了待ち→セッションDB切り詰め）の間、そのスレッドの
+    # 新規 dispatch を保留する。ガードが無いと、待ちの窓に積まれた項目を reaper が
+    # 自動 dispatch し、切り詰めがその run と競合する（＝ユーザーの指示のターンが消える）。
+    _held: Dict[str, float] = {}
     _store = None
+
+    @classmethod
+    def hold_dispatch(cls, thread_id: str) -> None:
+        """このスレッドの新規 dispatch を保留する（rewind 専用・プロセス内のみ）。"""
+        with cls._lock:
+            cls._held[thread_id] = time.time()
+
+    @classmethod
+    def release_dispatch(cls, thread_id: str) -> None:
+        with cls._lock:
+            cls._held.pop(thread_id, None)
+
+    @classmethod
+    def is_held(cls, thread_id: str) -> bool:
+        with cls._lock:
+            return thread_id in cls._held
 
     @classmethod
     def attach(cls, store) -> int:
@@ -3129,6 +3149,10 @@ class RunQueue:
         """
         lock = cls._thread_lock(thread.id)
         with lock:
+            # B120: rewind 中は次を dispatch しない（項目はキューに残し、rewind 側が
+            # 終わったあとに pump する）。走らせると rewind がそのターンごと切り詰める。
+            if cls.is_held(thread.id):
+                return None
             if ReplyDispatcher.is_running(thread.id):
                 # B72: 再起動で引き継いだ(adopted) run が走っている場合、boot 時にキューが
                 # 空だったスレッドには watcher が居ない。そのまま return すると run が
@@ -3179,6 +3203,12 @@ class RunQueue:
         """
         lock = cls._thread_lock(thread.id)
         with lock:
+            if cls.is_held(thread.id):
+                # rewind 中に spawn させない（終わったセッションへ新しい run が載ると
+                # 切り詰めと競合する）。呼び出し側は 409 → アプリはキュー投入へ回す。
+                raise ThreadAlreadyRunningError(
+                    "Thread is being rewound; retry after rewind finishes"
+                )
             if ReplyDispatcher.is_running(thread.id):
                 raise ThreadAlreadyRunningError(
                     "Thread is already running; enqueue with POST /api/v1/threads/{id}/queue"
@@ -3191,6 +3221,7 @@ class RunQueue:
         with cls._lock:
             cls._items.clear()
             cls._thread_locks.clear()
+            cls._held.clear()
             cls._store = None
 
 

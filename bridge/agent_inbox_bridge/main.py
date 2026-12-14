@@ -1417,28 +1417,54 @@ def rewind_thread(
                 "cancel the queued items first"
             ),
         )
-    ReplyDispatcher.cancel(summary)
-    # B79: cancel は「シグナルを送るだけ」なので（B71）、直後にセッションDBを切り詰めると
-    # まだ生きている CLI がターン末尾のメッセージを書き戻す（実測: 200 removed_count=1 の
-    # 1秒後に assistant メッセージが復活）。プロセスが実際に終了するまで待ち、
-    # 猶予内に終わらなければ DB を触らず 409 で拒否する（fail-closed）。
-    if not ReplyDispatcher.wait_until_stopped(thread_id, timeout=_rewind_stop_timeout()):
-        raise HTTPException(
-            status_code=409,
-            detail="Thread is still running; retry after the run stops",
-        )
+    # B120: ここから先（cancel → 実終了待ち → 切り詰め）の間は、このスレッドの
+    # 新規 dispatch を保留する。従来は上の count チェックが一発だけだったため、
+    # 待ちの窓に積まれた項目を reaper が自動 dispatch し、その run のターンごと
+    # 切り詰めていた（実測: 待ち中に積んだ1件が走り、rewind が 200 removed_count=3）。
+    # /reply も同じ窓で spawn し得るので、dispatch_now 側も hold 中は 409 にする。
+    RunQueue.hold_dispatch(thread_id)
     try:
-        removed = HermesAdapter.rewind_to_message(
-            summary.external_id,
-            req.message_id,
-            inclusive=req.inclusive,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except LookupError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        ReplyDispatcher.cancel(summary)
+        # B79: cancel は「シグナルを送るだけ」なので（B71）、直後にセッションDBを切り詰めると
+        # まだ生きている CLI がターン末尾のメッセージを書き戻す（実測: 200 removed_count=1 の
+        # 1秒後に assistant メッセージが復活）。プロセスが実際に終了するまで待ち、猶予内に
+        # 終わらなければ DB を触らず 409 で拒否する（fail-closed）。
+        if not ReplyDispatcher.wait_until_stopped(thread_id, timeout=_rewind_stop_timeout()):
+            raise HTTPException(
+                status_code=409,
+                detail="Thread is still running; retry after the run stops",
+            )
+        if RunQueue.count(thread_id) > 0:
+            # 待ちの間に積まれた指示は「この rewind が対象にした run」の外側にある。
+            # 切り詰めるとそのターンが消えるので、DB は触らず 409（キューはそのまま
+            # finally 側で通常どおり続行させる＝静かに止めない）。
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Cannot rewind: instructions were queued while the run was stopping; "
+                    "retry after they finish"
+                ),
+            )
+        try:
+            removed = HermesAdapter.rewind_to_message(
+                summary.external_id,
+                req.message_id,
+                inclusive=req.inclusive,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=503, detail=str(e))
+    finally:
+        RunQueue.release_dispatch(thread_id)
+        # 保留中に積まれた項目 / 保留中に 409 になった /reply の代わりに積まれた項目を流す。
+        # 走っている run があれば pump は何もしない。
+        try:
+            RunQueue.pump(summary)
+        except Exception as exc:
+            print(f"[rewind] queue resume failed on {thread_id}: {exc}", flush=True)
     return ThreadRewindResponse(
         thread_id=thread_id,
         message_id=req.message_id,

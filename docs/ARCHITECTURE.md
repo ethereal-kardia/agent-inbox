@@ -215,6 +215,17 @@ flowchart TB
   （idle でもキュー行が残っていれば 200 で切り詰められた）。修正後は cancel の前に
   `RunQueue.count(thread_id) > 0` を確認し、409 `Cannot rewind while queued instructions are
   pending; cancel the queued items first` を返す（run もキューも触らない）。
+- その count チェックは cancel 待ちの「前」の一発判定なので、それだけでは窓が残る（B120）。
+  rewind は `RunQueue.hold_dispatch(thread_id)` で **cancel → 実終了待ち → 切り詰めの間だけ
+  このスレッドの新規 dispatch を保留**し、`pump()`（reaper の自動 dispatch）はキュー項目を
+  残したまま何もせず、`/reply`（`dispatch_now`）は 409
+  `Thread is being rewound; retry after rewind finishes` を返す（アプリは 409 をキュー投入へ回す）。
+  待ちの間に積まれた項目があれば DB を触らず 409
+  `Cannot rewind: instructions were queued while the run was stopping; retry after they finish`。
+  保留は `finally` で必ず解除し、そのあと `pump()` で積まれていた指示を通常どおり続行する
+  （静かに止めない）。実測（修正前の偽hermes E2E / TestClient）: 待ち中に積んだ1件が走り、
+  rewind が **200 removed_count=3** でそのターンごと削除。修正後は **409**・
+  `queued_turn_writes=2` のまま・対象メッセージ active・キューは最後まで実行される。
 
 ## 新規スレッド作成の初回プロンプトの追跡（B90）
 
