@@ -2510,10 +2510,17 @@ class ReplyDispatcher:
         # 実行中として扱い、reaper が pop する（cancel 直後の二重 dispatch 防止）。
         with cls._lock:
             proc = cls._active_procs.get(thread.id)
-            already = thread.id in cls._cancelling
+            # B155: 「中断中」かどうかは *その run の pid* で判定する。スレッド単位の
+            # `thread.id in cls._cancelling` だと、前の run A の中断中フラグが reaper に
+            # クリアされる前の窓（is_running は proc.poll() で先に False になる）に
+            # dispatch された次の run B の初回 cancel まで SIGKILL になり、CLI の
+            # graceful shutdown（セッションDBのフラッシュ）を飛ばしていた
+            # （実測: A の reaper をロック前で止め、B を dispatch → cancel で SIGKILL）。
+            cancelling_pid = cls._cancelling_pid.get(thread.id)
         # 実行中（poll() is None）のときだけシグナルを送る。既に終了していれば送る相手はいない。
         if proc is not None and proc.poll() is None:
             # 2回目の cancel は即 SIGKILL（1回目は SIGTERM）
+            already = cancelling_pid == proc.pid
             sig = signal.SIGKILL if already else signal.SIGTERM
             try:
                 os.killpg(os.getpgid(proc.pid), sig)
@@ -2574,7 +2581,9 @@ class ReplyDispatcher:
                     except Exception:
                         pass
             else:
-                sig = signal.SIGKILL if already else signal.SIGTERM
+                # B155: adopted も同じく pid 単位で「同じ run の2回目か」を判定する
+                already_adopted = cancelling_pid == adopted
+                sig = signal.SIGKILL if already_adopted else signal.SIGTERM
                 adopted_termed = False
                 try:
                     # dispatch は start_new_session=True なので通常はセッションリーダー。
@@ -2595,7 +2604,7 @@ class ReplyDispatcher:
                         adopted_termed = True
                     except Exception:
                         pass
-                if adopted_termed and not already:
+                if adopted_termed and not already_adopted:
                     with cls._lock:
                         cls._cancelling[thread.id] = time.time()
                         cls._cancelling_pid[thread.id] = adopted
