@@ -235,6 +235,58 @@ def clear_row_cache() -> None:
         _ROW_CACHE.clear()
     clear_thread_cache()
     clear_flag_cache()
+    clear_message_cache()
+
+
+# --- B143: メッセージ一覧（get_messages）もソースの版が同じ間は再パースしない ------
+#
+# 詳細（/threads/{id}）と /messages（ページング含む）は毎回 get_messages() で
+# そのスレッドの全メッセージを読み直す。アプリは実行中スレッドを2.5秒ごとに詳細取得し、
+# ページングでは後半ページごとに全件を再度読むため、実測（実DB・2026-12-15）:
+#   agy 1430メッセージの詳細 = 21.7ms（transcript.jsonl 2.9MB を毎回 json.loads）
+#   opencode 36メッセージの詳細 = 12.1ms（part 1.1MB の JSON を毎回パース）
+#   hermes 212メッセージの詳細 = 5.1ms（SQL 全件 + pydantic 構築）
+# ソース（sqlite ファイル or transcript.jsonl）の版が変わらない間は、組み立て済みの
+# ThreadMessage を使い回す。版は既存の `_db_version`（DB+WAL）とファイル stat を使うので、
+# 書き換え・追記があれば必ず作り直す（内容が古いまま返ることはない）。
+_MESSAGE_CACHE_LOCK = threading.Lock()
+# (key, version) -> List[ThreadMessage]
+_MESSAGE_CACHE: Dict[Tuple[object, ...], list] = {}
+_MESSAGE_CACHE_MAX_ENTRIES = 16
+_MESSAGE_CACHE_MAX_ITEMS = 4000
+_MESSAGE_CACHE_MAX_CHARS = 4_000_000
+
+
+def clear_message_cache() -> None:
+    """メッセージ一覧のメモ化を捨てる（テスト・DB差し替え用）。"""
+    with _MESSAGE_CACHE_LOCK:
+        _MESSAGE_CACHE.clear()
+
+
+def _file_version(path: str) -> Tuple:
+    """ファイルの (inode, mtime_ns, size)。transcript.jsonl の追記を検出する版番号。"""
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (None, None, None)
+
+
+def _cached_messages(key: Tuple[object, ...], version: Tuple, build) -> List[ThreadMessage]:
+    """1スレッド分の ThreadMessage 一覧をソースの版つきでメモ化して返す。"""
+    full_key = (key, version)
+    with _MESSAGE_CACHE_LOCK:
+        hit = _MESSAGE_CACHE.get(full_key)
+    if hit is not None:
+        return list(hit)
+    messages = build()
+    total_chars = sum(len(m.content or "") for m in messages)
+    if len(messages) <= _MESSAGE_CACHE_MAX_ITEMS and total_chars <= _MESSAGE_CACHE_MAX_CHARS:
+        with _MESSAGE_CACHE_LOCK:
+            if len(_MESSAGE_CACHE) >= _MESSAGE_CACHE_MAX_ENTRIES:
+                _MESSAGE_CACHE.clear()
+            _MESSAGE_CACHE[full_key] = messages
+    return list(messages)
 
 
 # --- B138: /stats・/labels 用の軽量一覧（id＋フラグ）も DB 版が同じ間は作り直さない ---
@@ -630,6 +682,16 @@ class HermesAdapter:
         db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
         if not os.path.exists(db_path):
             return []
+        # B143: DB版が変わらない間は組み立て済みメッセージを使い回す
+        # （詳細・/messages・実行中2.5秒ポーリング・ページングが毎回全件を読み直していた）。
+        return _cached_messages(
+            ("hermes:messages", db_path, session_id),
+            _db_version(db_path),
+            lambda: HermesAdapter._get_messages_uncached(db_path, session_id),
+        )
+
+    @staticmethod
+    def _get_messages_uncached(db_path: str, session_id: str) -> List[ThreadMessage]:
         # B139: 接続の再利用（上の get_thread と同じ理由）。
         conn = _read_only_connection(db_path)
         rows = conn.execute(
@@ -934,7 +996,16 @@ class AgyAdapter:
         )
         if not os.path.exists(transcript_path):
             return []
+        # B143: transcript.jsonl の版（stat）が変わらない間は再パースしない。
+        # 実DB（1430メッセージ・2.9MB）で詳細取得が21.7msかかっていた。
+        return _cached_messages(
+            ("agy:messages", transcript_path),
+            _file_version(transcript_path),
+            lambda: AgyAdapter._get_messages_uncached(transcript_path),
+        )
 
+    @staticmethod
+    def _get_messages_uncached(transcript_path: str) -> List[ThreadMessage]:
         messages: List[ThreadMessage] = []
         with open(transcript_path, "r", encoding="utf-8", errors="replace") as f:
             for idx, line in enumerate(f):
@@ -1313,6 +1384,16 @@ class OpenCodeAdapter:
         db_path = OpenCodeAdapter._db_path()
         if not os.path.exists(db_path):
             return []
+        # B143: DB版が変わらない間は part.data の JSON をパースし直さない。
+        # 実DB（36メッセージ・part 1.1MB）で詳細取得が12.1msかかっていた。
+        return _cached_messages(
+            ("opencode:messages", db_path, session_id),
+            _db_version(db_path),
+            lambda: OpenCodeAdapter._get_messages_uncached(db_path, session_id),
+        )
+
+    @staticmethod
+    def _get_messages_uncached(db_path: str, session_id: str) -> List[ThreadMessage]:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
