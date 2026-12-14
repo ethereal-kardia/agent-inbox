@@ -227,6 +227,9 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var listScrollSaveJob: Job? = null
     private var lastThreadRestoreStarted = false
+    // N1: 通知タップは認証（DataStore）の読み込みより先に届く。auth 未確立時の
+    // 選択要求を捨てずに持ち、認証確立後に一度だけ適用する。
+    private val notificationSelection = NotificationThreadSelection()
 
     init {
         // 前回の一覧スクロール位置を復元（プロセス終了で LazyListState が消える対策）
@@ -280,7 +283,15 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isInitializing = false, auth = auth) }
                 if (auth != null && wasNull) {
                     refreshThreads()
-                    restoreLastThread()
+                    // N1: 認証確立前に届いていた通知タップを優先して開く
+                    // （捨てると cold start の「タップでスレッドへ」が毎回失敗し、
+                    //  restoreLastThread() が前回の別スレッドを開いてしまう）。
+                    val pendingThread = notificationSelection.takePending()
+                    if (pendingThread != null) {
+                        selectThread(pendingThread)
+                    } else {
+                        restoreLastThread()
+                    }
                     syncPreferencesFromServer()
                     loadModels("agy")
                     loadModels("hermes")
@@ -702,6 +713,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     fun selectThread(threadId: String?) {
         replyPollJob?.cancel()
         if (threadId == null) {
+            // 一覧へ戻る＝保留中の通知タップは破棄する（順序が逆のタップを後から開かない）
+            notificationSelection.clear()
             viewModelScope.launch { runCatching { store.saveLastThreadId(null) } }
             _uiState.update {
                 it.copy(
@@ -719,7 +732,13 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             refreshThreads()
             return
         }
-        val auth = _uiState.value.auth ?: return
+        // N1: cold start では通知タップがここの時点で auth=null になる
+        // （DataStore 由来の authFlow は非同期）。捨てずに保留し、認証確立後に開き直す。
+        val auth = _uiState.value.auth
+        if (auth == null) {
+            notificationSelection.hold(threadId)
+            return
+        }
         if (threadId != NEW_SESSION_THREAD_ID && !threadId.startsWith("pending-new-")) {
             // 次回起動時の再開位置として記憶（一覧に戻れば null でクリアされる）
             viewModelScope.launch { runCatching { store.saveLastThreadId(threadId) } }

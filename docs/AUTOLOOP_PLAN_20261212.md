@@ -372,6 +372,14 @@
   pid 一致で `active_runs` 行を消す。`_bind_created_run` が先に記録した run は二重に積まない。
   pytest 3件（`test_created_run_reap_replaced.py`）＋隔離 :8766 E2E。
 
+- [x] **B106 (android) 通知タップが cold start で捨てられ「タップでスレッドへ」が効かない（継続モードで発見・N1）**:
+  `MainActivity.onCreate` は `handleIncomingIntent` を同期で呼ぶが、`selectThread()` は先頭で
+  `auth ?: return` していた。auth は DataStore 由来で非同期にしか入らないため、アプリを閉じていた時の
+  通知タップ（＝一番普通のケース）は宛先ごと捨てられ、`saveLastThreadId` も走らず、認証確立後に
+  `restoreLastThread()` が前回の別スレッドを開いていた。`NotificationThreadSelection` で auth 未確立の
+  要求を1件保留し、`authFlow` の初回 emit で保留を優先して開く（無ければ従来の `restoreLastThread`）。
+  一覧へ戻る（null）は保留を破棄。JUnit 7件追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加
