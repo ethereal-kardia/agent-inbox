@@ -488,6 +488,14 @@
   `/runs` にも出ない／readonly スレッドの返信は1文字も届かない）。画像非対応モデルでは常にこれに当たる。
   `vision` を外して `web,search,session_search,todo` にし、reply/create の両経路の argv を pytest で固定。
 
+- [x] **B123 (android) 通知の基準が端末時計で、時計がずれると完了通知が永久に止まる（継続モードで発見・N1）**:
+  `finishedWatermark` は bridge の `finished_at`（bridge 時計）とだけ比較されるのに、OFF 中・OFF→ON の
+  基準作りだけ `System.currentTimeMillis()` を使っていた。端末時計が進んでいると `since` が未来になり
+  `GET /runs?finished_only=true&since=` が常に 0 件、watermark は max のみで自己回復しない
+  （実測: 隔離 :8766 で newest finished_at より 0.001 秒先の since でも total=0）。
+  基準を bridge の `finished_at` から作る純関数（`maxFinishedAt` / `offlineBaseline`）に統一し、
+  取れない時は `baselineSet=false` で次の観測に基準合わせを任せる。JUnit 6件追加。
+
 ## 禁止事項（昨日の反省）
 
 - ピン留め/スター/ラベル/メモ/スヌーズの拡張・新規メタデータ機能の追加

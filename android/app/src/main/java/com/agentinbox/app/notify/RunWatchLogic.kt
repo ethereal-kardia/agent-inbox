@@ -111,6 +111,41 @@ fun advanceWatermark(
     .fold(watermarkMillis) { acc, value -> maxOf(acc, value) }
 
 /**
+ * bridge が返した終了時刻（bridge 時計）だけから作る基準。
+ *
+ * watermark は bridge が返す `finished_at`（bridge の epoch）とだけ比較される。
+ * ここに端末時計（System.currentTimeMillis）を混ぜると、端末の時計が bridge より
+ * 進んでいる時に「未来の since」で差分取得することになり、以後その期間に終わった run が
+ * 一切返らない（watermark は advanceWatermark = max のみなので自分では戻らない）。
+ * 実測: 隔離bridge :8766 で `finished_at > since` の厳密比較、since を最新より 0.001 秒でも
+ * 先へ進めると total=0。端末時計が進んだ状態で OFF→ON すると通知が永久に止まる。
+ */
+fun maxFinishedAt(runs: List<ThreadRunStatus>, fallbackMillis: Long): Long =
+    runs.mapNotNull { run -> run.finishedAt?.let(::parseIsoMillis) }
+        .fold(fallbackMillis) { acc, value -> maxOf(acc, value) }
+
+/**
+ * 通知OFF中／再ON時の基準（watermark と baselineSet）。
+ *
+ * 基準は必ず bridge の `finished_at` から作る（端末時計を使わない）。
+ * - `bridgeRuns` が取れた: 最新の finished_at を基準にする。端末時計が進んでいて
+ *   壊れた watermark が残っていても、ここで bridge 時計へ戻す（＝自己回復する）。
+ * - 取れなかった（オフライン等）: watermark は据え置きで `baselineSet=false`。
+ *   次の観測が「基準合わせだけ」を行ってから通知を再開する（勝手に古い完了を鳴らさない）。
+ * - 履歴が空: 抑止する相手が無いので据え置き（0 のままでよい）。
+ */
+data class RunWatchBaseline(val watermarkMillis: Long, val baselineSet: Boolean)
+
+fun offlineBaseline(
+    bridgeRuns: List<ThreadRunStatus>?,
+    fallbackWatermarkMillis: Long
+): RunWatchBaseline = when {
+    bridgeRuns == null -> RunWatchBaseline(fallbackWatermarkMillis, false)
+    bridgeRuns.isEmpty() -> RunWatchBaseline(fallbackWatermarkMillis, true)
+    else -> RunWatchBaseline(maxFinishedAt(bridgeRuns, 0L), true)
+}
+
+/**
  * 次の観測までの遅延（秒）。実行中 run があるときだけ短く叩く（B57 省電力）。
  * 実行中が無ければ null = 何も積まず 15 分の定期ワーカーに任せる。
  */

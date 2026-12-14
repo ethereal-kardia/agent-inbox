@@ -34,18 +34,33 @@ class RunWatchWorker(
         val store = AppStore(applicationContext)
         val settings = store.appSettingsFlow.first()
         val snapshot = store.runWatchSnapshotFlow.first()
+        val auth = store.authFlow.first()
         if (!settings.notifyOnRunFinished) {
             // 設定OFF中は通知しない。ただし watermark を OFF 前のまま残すと、
             // ON に戻した瞬間に「OFF 中に終わった run」が一斉通知される（B116）。
             // この分岐は解除直後に走り切ったワーカーの取りこぼし用の保険。
+            // B123: 基準は端末時計ではなく bridge の finished_at から作る。
+            // System.currentTimeMillis() を混ぜると、端末時計が bridge より進んでいる時に
+            // 「未来の since」が固定され、以後の完了通知が永久に落ちる（自己回復しない）。
+            val baselineRuns = auth?.let { a ->
+                runCatching {
+                    BridgeApiClient.getFinishedRuns(
+                        baseUrl = a.baseUrl,
+                        accessToken = a.accessToken,
+                        sinceSeconds = 0.0,
+                        tailLines = 0
+                    ).runs
+                }.getOrNull()
+            }
+            val baseline = offlineBaseline(baselineRuns, snapshot.finishedWatermark)
             store.saveRunWatchSnapshot(
                 activeThreadIds = snapshot.activeThreadIds,
-                finishedWatermark = System.currentTimeMillis(),
-                baselineSet = true
+                finishedWatermark = baseline.watermarkMillis,
+                baselineSet = baseline.baselineSet
             )
             return Result.success()
         }
-        val auth = store.authFlow.first() ?: return Result.success()
+        if (auth == null) return Result.success()
 
         val finished = runCatching {
             BridgeApiClient.getFinishedRuns(

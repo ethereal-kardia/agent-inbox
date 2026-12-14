@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import com.agentinbox.app.notify.offlineBaseline
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -1967,18 +1968,35 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 通知設定を ON に戻した直後に、通知の基準（watermark）を今へ進める。
+    /** 通知設定を ON に戻した直後に、通知の基準（watermark）を作り直す。
      *
      * OFF の間はワーカーが解除されていて watermark が止まるため、そのまま再開すると
      * OFF 中に終わった run が全部「未通知」として返り、ON にした瞬間に古い完了が
      * 一斉通知される（実測: 別スレッド3本の完了で通知対象3件）。基準を作り直すことで
      * 「ON にした後で終わった run」だけを通知する。
+     *
+     * B123: 基準は端末時計ではなく bridge の `finished_at` から作る。watermark は
+     * bridge 時計の値とだけ比較されるので、端末時計が進んでいると（手動で日時を変えた・
+     * RTC リセット直後など）未来の since が固定され、以後の完了通知が永久に落ちる
+     * （watermark は前進のみで自己回復しない）。取得できない時は baselineSet=false にして
+     * 次の観測で基準合わせからやり直す（古い完了を勝手に鳴らさない）。
      */
-    suspend fun rebaselineRunWatchWatermark(nowMillis: Long = System.currentTimeMillis()) {
+    suspend fun rebaselineRunWatchWatermark() {
+        val snapshot = store.runWatchSnapshotFlow.first()
+        val auth = _uiState.value.auth
+        val bridgeRuns = if (auth == null) null else runCatching {
+            BridgeApiClient.getFinishedRuns(
+                baseUrl = auth.baseUrl,
+                accessToken = auth.accessToken,
+                sinceSeconds = 0.0,
+                tailLines = 0
+            ).runs
+        }.getOrNull()
+        val baseline = offlineBaseline(bridgeRuns, snapshot.finishedWatermark)
         store.saveRunWatchSnapshot(
-            activeThreadIds = emptySet(),
-            finishedWatermark = nowMillis,
-            baselineSet = true
+            activeThreadIds = if (baseline.baselineSet) emptySet() else snapshot.activeThreadIds,
+            finishedWatermark = baseline.watermarkMillis,
+            baselineSet = baseline.baselineSet
         )
     }
 
