@@ -3594,6 +3594,19 @@ class ReplyDispatcher:
                 t for t in cands
                 if parse_epoch(t.updated_at) >= recs[0]["started_at"] - 5.0
             ]
+            # B181: 作成直前の一覧が取れなかった run（snapshot_missing）は「作成前に
+            # 存在したID」で候補を絞れない。数合わせに任せると、直近に動いた無関係な
+            # 既存スレッドを「実行中」にして /reply を 409 にしたり、そのスレッドへ
+            # 実行中表示を付ける。プロンプト完全一致の1本だけに束縛し、0本/複数なら
+            # 束縛しない（次の一覧で再試行）。
+            if any(r.get("snapshot_missing") for r in recs):
+                if len(recs) != 1:
+                    continue
+                want = recs[0].get("prompt") or ""
+                cands = [
+                    t for t in cands
+                    if want and cls._first_user_text(agent, t) == want
+                ]
             # B111: 再起動後に復元した rec はスナップショットが無く候補が多い。候補が
             # 複数ある時は、CLIへ渡した一時クエリファイルのプロンプトと初回ユーザー
             # メッセージが完全一致するスレッドだけに絞る（別スレッドを「実行中」にして
@@ -3763,47 +3776,52 @@ class ReplyDispatcher:
             raise
 
         # B90: 初回プロンプトも run として追跡する（スレッドIDは次の一覧で対応付ける）。
+        # B181: 作成直前の一覧取得が一時失敗すると `created_known_ids` が None になり、
+        # 従来はここで追跡自体を諦めていた（fail-open）。一覧が取れなくても run は
+        # 走っているので、`snapshot_missing` として追跡し、束縛は ID 差分ではなく
+        # プロンプト完全一致の1本だけで行う（bind_created_runs 側）。
         created_rec: Optional[dict] = None
-        if created_known_ids is not None:
-            created_rec = {
-                "pid": proc.pid,
-                "proc": proc,
-                "agent": agent,
-                "cwd": cwd,
-                "workspace": expanded_ws,
-                "explicit_workspace": bool(expanded_ws),
-                "started_at": started_at,
-                "log_path": log_path,
-                "known_ids": created_known_ids,
-                "known_recent_ids": created_recent_ids,
-                "thread_id": None,
-                "exited_at": None,
-                "exit_code": None,
-                # 再起動後の cancel が同一 run を判定するための一意な手がかり
-                # （argv に残る一時クエリファイルのパス）
-                "query_file": temp_query_file,
-            }
-            with cls._lock:
-                cls._created_runs[proc.pid] = created_rec
-                # B96: pid 再利用時に「過去の失敗」判定を引き継がない
-                cls._created_failed.pop(int(proc.pid), None)
-            # B111: 追跡がメモリだけだと bridge 再起動で初回プロンプトの run が
-            # 丸ごと忘れられる（実行中なのに /run は idle、/reply が同じセッションへ
-            # 二重 spawn）。対応付け前は仮ID（created:<pid>）で永続化しておく。
-            if cls._store is not None:
-                try:
-                    cls._store.set_active_run(
-                        f"{cls.CREATED_ROW_PREFIX}{proc.pid}",
-                        proc.pid,
-                        started_at,
-                        agent=agent,
-                        log_path=log_path,
-                        cwd=cwd,
-                        start_ticks=_proc_start_ticks(proc.pid),
-                        query_file=temp_query_file,
-                    )
-                except Exception:
-                    pass
+        created_rec = {
+            "pid": proc.pid,
+            "proc": proc,
+            "agent": agent,
+            "cwd": cwd,
+            "workspace": expanded_ws,
+            "explicit_workspace": bool(expanded_ws),
+            "started_at": started_at,
+            "log_path": log_path,
+            "known_ids": created_known_ids if created_known_ids is not None else set(),
+            "snapshot_missing": created_known_ids is None,
+            "prompt": text,
+            "known_recent_ids": created_recent_ids,
+            "thread_id": None,
+            "exited_at": None,
+            "exit_code": None,
+            # 再起動後の cancel が同一 run を判定するための一意な手がかり
+            # （argv に残る一時クエリファイルのパス）
+            "query_file": temp_query_file,
+        }
+        with cls._lock:
+            cls._created_runs[proc.pid] = created_rec
+            # B96: pid 再利用時に「過去の失敗」判定を引き継がない
+            cls._created_failed.pop(int(proc.pid), None)
+        # B111: 追跡がメモリだけだと bridge 再起動で初回プロンプトの run が
+        # 丸ごと忘れられる（実行中なのに /run は idle、/reply が同じセッションへ
+        # 二重 spawn）。対応付け前は仮ID（created:<pid>）で永続化しておく。
+        if cls._store is not None:
+            try:
+                cls._store.set_active_run(
+                    f"{cls.CREATED_ROW_PREFIX}{proc.pid}",
+                    proc.pid,
+                    started_at,
+                    agent=agent,
+                    log_path=log_path,
+                    cwd=cwd,
+                    start_ticks=_proc_start_ticks(proc.pid),
+                    query_file=temp_query_file,
+                )
+            except Exception:
+                pass
 
         def _reap():
             try:

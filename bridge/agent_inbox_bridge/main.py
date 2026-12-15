@@ -479,6 +479,9 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
                 lost_after_restart = not ReplyDispatcher.created_run_tracked(run_pid)
             except Exception:
                 lost_after_restart = False
+        # B181: 作成時の一覧取得に失敗した pending は known_thread_ids が None（＝作成前に
+        # 存在したIDを控えていないため、ID差分のヒューリスティックは直近に動いた無関係な
+        # スレッドへポリシーを吸わせ得る）。B164 と同じくプロンプト完全一致で特定する。
         target_ws = os.path.expanduser(str(item.get("workspace") or "")).rstrip("/")
         created_at = float(item.get("created_at") or 0)
         # B92: 作成要求の時点で既に存在した（直近に動きのあった）スレッドは候補から外す。
@@ -487,6 +490,8 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
         # （実測: readonly で作成 → 別スレッドが readonly になり、新規は --yolo で実行）。
         existed = item.get("known_thread_ids")
         existed_set = set(existed) if isinstance(existed, list) else None
+        if existed_set is None:
+            lost_after_restart = True
         # 要求時刻より前に動いたスレッドは対象外（猶予2秒。時計は同一ホスト）。
         # known_thread_ids の無い旧レコードは従来どおり5分の猶予で判定する。
         since = created_at - (2.0 if existed_set is not None else 300.0)

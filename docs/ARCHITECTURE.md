@@ -529,6 +529,24 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   `runStatus.copy(running=false)` をすべて thread_id 一致時のみに限定
 - 新規 JUnit `StaleRunStatusTest` 3件（別スレッドの runStatus 遮断・カード条件・返信ルート）
 
+## 作成時の一覧取得失敗で初回プロンプトが未追跡になる（B181）
+
+`create_session()` は作成直前のスレッド一覧（`HermesAdapter.get_threads()` 等）をスナップショットし、
+その差分で初回プロンプトの run をスレッドへ束縛する（B90）。一覧取得が一時的な失敗
+（DB ロック・CLI エラー）で `None` になると `created_known_ids is None` となり、従来は
+`_created_runs` にも `active_runs` にも記録せずに戻っていた（fail-open）。
+その間は `/runs` 0件・`/threads/{id}/run` running=false・実行中の `/reply` が 202（同一セッションへ
+二重 spawn）・`/cancel` 不可・終了しても完了通知(N1)が落ちる。
+
+- `create_session()` は一覧が取れなくても `created_rec` を作り、`snapshot_missing=True` と
+  `prompt` を保持して `_created_runs` と `active_runs`（`created:<pid>`）へ載せる
+- `bind_created_runs()` は `snapshot_missing` の rec を ID 差分では絞らず、
+  **初回ユーザーメッセージがプロンプトと完全一致するスレッド1本**にだけ束縛する（0本/複数は次回の一覧で再試行）
+- `_bind_pending_exec_policies()` は `known_thread_ids` が無い（＝作成前IDを控えられなかった）
+  pending を B164 と同じプロンプト完全一致でスレッド特定する（無関係な直近スレッドへ
+  `readonly`/`standard` が吸われる経路を塞ぐ）
+- 新規 pytest `test_created_run_snapshot_failure.py` 3件
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。
