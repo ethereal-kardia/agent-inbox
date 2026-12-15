@@ -371,6 +371,12 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   `record_adopted_exit()` が終了 run として記録（`_last_runs` + 両テーブル）して
   `active_runs` 行も消す。`active_runs` は `agent` / `log_path` / `cwd` 列を持つ（自動マイグレーション）。
   exit_code は spawn していないため取れない（`null`。推測しない）。
+  B167: ただし cancel（停止ボタン）で止めた adopted run は、bridge 自身が SIGTERM を
+  送ったことを知っているので `-15` を記録する（`_cancelling_pid` がその pid を指している時）。
+  `null` のままだと Android の `notificationKind()`（`isInterruptedExit()`）が「完了」と
+  判定し、停止直後に完了通知・完了表示が出ていた（実測: cancel 後の記録 exit_code=None →
+  修正後 -15、`/runs?finished_only=true` と `finished_run_history` の両方に -15）。
+  cancel を経由しない adopted run の終了は従来どおり `null`（推測しない）。
   既に新しい終了 run がある場合・同じ pid の二度目は記録しない（冪等）。
   watcher は従来どおり `(thread_id, pid)` で1本に集約し、boot 後にキュー用の `on_exit` が
   遅れて渡されても `_adopted_on_exit` 経由で呼ばれる（B72 のキュー継続と共存）。

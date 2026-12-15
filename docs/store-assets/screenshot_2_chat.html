@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Store Screenshot 2</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+      background: linear-gradient(155deg, #0F172A 0%, #2E1065 52%, #1E3A8A 100%);
+      width: 1080px;
+      height: 1920px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .header {
+      height: 340px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+    }
+
+    .pill-badge {
+      background-color: #2563EB;
+      color: white;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 20px;
+      margin-bottom: 20px;
+    }
+
+    .headline {
+      font-size: 64px;
+      font-weight: bold;
+      color: white;
+      margin-bottom: 10px;
+    }
+
+    .subtitle {
+      font-size: 28px;
+      color: #CBD5E1;
+      margin-bottom: 20px;
+    }
+
+    .phone-mockup {
+      width: 860px;
+      height: 1480px;
+      border-radius: 56px 56px 0 0;
+      background-color: #090D16;
+      border: 12px solid #090D16;
+      position: relative;
+      margin: 0 auto;
+      box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+    }
+
+    .status-bar {
+      height: 40px;
+      background-color: #090D16;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 10px;
+      color: white;
+      font-size: 16px;
+    }
+
+    .chat-container {
+      background-color: #0F172A;
+      height: 1320px;
+      padding: 20px;
+      position: relative;
+    }
+
+    .message-area {
+      background-color: #111827;
+      padding: 20px;
+      margin-top: 20px;
+      border-radius: 16px;
+      height: 1100px;
+    }
+
+    .message {
+      margin-bottom: 20px;
+      display: flex;
+      align-items: flex-end;
+    }
+
+    .message.user {
+      justify-content: flex-end;
+    }
+
+    .message.agent {
+      justify-content: flex-start;
+    }
+
+    .bubble {
+      max-width: 700px;
+      padding: 12px 16px;
+      border-radius: 20px;
+      font-size: 20px;
+      margin-left: 10px;
+      margin-right: 10px;
+    }
+
+    .user-bubble {
+      background-color: #2563EB;
+      color: white;
+      border-top-right-radius: 5px;
+    }
+
+    .agent-bubble {
+      background-color: #1E293B;
+      color: white;
+      border-top-left-radius: 5px;
+    }
+
+    .agent-badge {
+      display: inline-block;
+      background-color: #2563EB;
+      color: white;
+      padding: 4px 10px;
+      border-radius: 10px;
+      font-size: 14px;
+      margin-right: 10px;
+    }
+
+    .code-block {
+      background-color: #0B1120;
+      padding: 10px;
+      border-radius: 10px;
+      font-family: monospace;
+      margin: 10px 0;
+      overflow-x: auto;
+      color: #E2E8F0;
+    }
+
+    .verification-pill {
+      background-color: #10B981;
+      color: white;
+      padding: 8px 16px;
+      border-radius: 10px;
+      font-size: 16px;
+      margin-top: 10px;
+    }
+
+    .chat-composer {
+      background-color: #0F172A;
+      padding: 18px 20px;
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-top: 1px solid #1E293B;
+    }
+
+    .input-field {
+      background-color: #1E293B;
+      padding: 14px 18px;
+      border-radius: 24px;
+      font-size: 20px;
+      color: #CBD5E1;
+      flex: 1;
+      box-sizing: border-box;
+      border: none;
+    }
+
+    .send-button {
+      background-color: #00BFFF;
+      color: white;
+      border-radius: 50%;
+      width: 52px;
+      height: 52px;
+      flex-shrink: 0;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    .send-button svg {
+      width: 24px;
+      height: 24px;
+    }
+
+    .time-stamp {
+      font-size: 14px;
+      color: #94A3B8;
+      margin-top: 5px;
+    }
+
+    .topbar {
+      background-color: #0F172A;
+      color: #F8FAFC;
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      border-bottom: 1px solid #1E293B;
+    }
+
+    .topbar-back {
+      margin-right: 10px;
+    }
+
+    .topbar-title {
+      font-size: 20px;
+      font-weight: bold;
+    }
+
+    .topbar-subtitle {
+      font-size: 16px;
+      color: #94A3B8;
+      margin-left: 10px;
+    }
+
+    .topbar-icons {
+      margin-left: auto;
+      display: flex;
+      gap: 10px;
+    }
+
+    .topbar-icon {
+      width: 24px;
+      height: 24px;
+    }
+
+    .agent-message {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+
+    .agent-message .agent-badge {
+      margin-bottom: 5px;
+    }
+
+    .agent-message .code-block {
+      margin-bottom: 10px;
+    }
+
+    .agent-message .verification-pill {
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="pill-badge">RICH MARKDOWN &amp; CODE</div>
+    <div class="headline">Review Code &amp; Reply</div>
+    <div class="subtitle">On the Go</div>
+  </div>
+  <div class="phone-mockup">
+    <div class="status-bar">
+      <span>9:42</span>
+      <span>5G</span>
+      <span>Battery</span>
+    </div>
+    <div class="chat-container">
+      <div class="topbar">
+        <div class="topbar-back">←</div>
+        <div class="topbar-title">Implement OAuth2 PKCE refresh</div>
+        <div class="topbar-subtitle">agy • active</div>
+        <div class="topbar-icons">
+          <div class="topbar-icon">⭐</div>
+          <div class="topbar-icon">🗀</div>
+        </div>
+      </div>
+      <div class="message-area">
+        <div class="message user">
+          <div class="bubble user-bubble">
+            Can we add exponential backoff when the token refresh endpoint returns 503?
+            <div class="time-stamp">09:38</div>
+          </div>
+        </div>
+        <div class="message agent">
+          <div class="agent-message">
+            <div class="agent-badge">agy</div>
+            <div class="code-block">
+              <pre><code>suspend fun refreshWithRetry(maxAttempts: Int = 3): Token {
+    var delayMs = 500L
+    repeat(maxAttempts - 1) {
+        runCatching { api.refresh() }
+            .onSuccess { return it }
+        delay(delayMs)
+        delayMs *= 2
+    }
+    return api.refresh()
+}</code></pre>
+            </div>
+            <div class="verification-pill">✓ 14/14 unit tests passed (1.8s)</div>
+            <div class="time-stamp">09:40</div>
+          </div>
+        </div>
+        <div class="message user">
+          <div class="bubble user-bubble">
+            Looks clean! Go ahead and commit it.
+            <div class="time-stamp">09:41</div>
+          </div>
+        </div>
+        <div class="message agent">
+          <div class="agent-message">
+            <div class="agent-badge">agy</div>
+            <div class="bubble agent-bubble">
+              Committed as `a4f92c1` on branch `feat/oauth-retry`.
+              <div class="time-stamp">09:42</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="chat-composer">
+        <input type="text" class="input-field" placeholder="Reply to agent...">
+        <div class="send-button">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L2 7L12 12L22 7L12 2Z" />
+            <path d="M22 17L12 22L2 17" />
+          </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

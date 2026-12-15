@@ -2138,12 +2138,16 @@ class ReplyDispatcher:
         """
         now = time.time()
         key = (thread_id, int(pid))
+        cancelling = False
         with cls._lock:
             for old_key, ts in list(cls._adopted_exit_recorded.items()):
                 if now - ts > cls.ADOPTED_EXIT_RECORD_TTL:
                     cls._adopted_exit_recorded.pop(old_key, None)
             if key in cls._adopted_exit_recorded:
                 return None
+            # B167: cancel 経由で止めた run は「誰がどう止めたか」を bridge が知っている。
+            # exit_code=None のままにすると Android が「完了」と表示/通知する。
+            cancelling = cls._cancelling_pid.get(thread_id) == int(pid)
         row: Optional[dict] = None
         if cls._store is not None:
             try:
@@ -2166,6 +2170,11 @@ class ReplyDispatcher:
             proc=None,
         )
         record.finished_at = now
+        if exit_code is None and cancelling:
+            # cancel が送ったのは SIGTERM（escalation の SIGKILL も「中断」扱いの同値）。
+            # spawn していない run の実際の終了コードは取れないが、cancel 起因なら
+            # -SIGTERM で記録する（Android: isInterruptedExit → 「中断」通知/実行カード）。
+            exit_code = -int(signal.SIGTERM)
         record.exit_code = exit_code
         with cls._lock:
             prev = cls._last_runs.get(thread_id)
@@ -2431,11 +2440,15 @@ class ReplyDispatcher:
             with cls._lock:
                 if cls._adopted.get(thread_id) == adopted:
                     cls._adopted.pop(thread_id, None)
-                cls._clear_cancelling(thread_id, adopted)
             try:
                 cls.record_adopted_exit(thread_id, adopted)
             except Exception:
                 pass
+            # B167: `_cancelling_pid` は record_adopted_exit が「cancel で止めた run」を
+            # 見分けるのに使う。ここで先に消すと is_running 経由の記録が cancel を見失い、
+            # exit_code が None（＝Android で「完了」通知）に戻る。
+            with cls._lock:
+                cls._clear_cancelling(thread_id, adopted)
             if cls._store is not None:
                 try:
                     cls._store.delete_active_run_if_pid(thread_id, adopted)

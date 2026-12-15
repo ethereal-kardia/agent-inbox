@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Store Screenshot 1 HTML</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+      width: 1080px;
+      height: 1920px;
+      overflow: hidden;
+      background: linear-gradient(155deg, #0F172A 0%, #2E1065 52%, #1E3A8A 100%);
+    }
+    .phone-container {
+      width: 860px;
+      height: 1520px;
+      margin: 30px auto 0;
+      border-radius: 56px 56px 0 0;
+      background-color: #111827;
+      border: 12px solid #090D16;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+      position: relative;
+      overflow: hidden;
+    }
+    .status-bar {
+      height: 40px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 16px;
+      color: white;
+      font-size: 16px;
+    }
+    .topbar {
+      height: 60px;
+      display: flex;
+      align-items: center;
+      padding: 0 16px;
+      background-color: #111827;
+      color: white;
+      font-size: 34px;
+      font-weight: bold;
+    }
+    .topbar .dot {
+      width: 12px;
+      height: 12px;
+      background-color: #10B981;
+      border-radius: 50%;
+      margin-left: 8px;
+    }
+    .topbar .icon {
+      margin-left: 16px;
+      font-size: 24px;
+    }
+    .filter-tabs {
+      display: flex;
+      padding: 16px;
+      background-color: #111827;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .tab {
+      padding: 8px 18px;
+      font-size: 20px;
+      background-color: #1E293B;
+      color: #CBD5E1;
+      border-radius: 24px;
+      margin-right: 10px;
+    }
+    .tab.active {
+      background-color: #38BDF8;
+      color: #0F172A;
+      font-weight: 700;
+    }
+    .thread-list {
+      padding: 16px;
+      background-color: #111827;
+    }
+    .thread {
+      padding: 16px;
+      background-color: #1E293B;
+      border-radius: 16px;
+      margin-bottom: 16px;
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    .thread-header {
+      display: flex;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .agent-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      margin-right: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      font-size: 14px;
+      color: white;
+    }
+    .thread-title {
+      font-size: 22px;
+      font-weight: bold;
+      color: #F8FAFC;
+      margin-bottom: 4px;
+    }
+    .thread-body {
+      font-size: 16px;
+      color: #CBD5E1;
+      margin-bottom: 8px;
+    }
+    .thread-time {
+      font-size: 14px;
+      color: #94A3B8;
+    }
+    .fab {
+      position: absolute;
+      bottom: 48px;
+      right: 32px;
+      height: 64px;
+      padding: 0 28px;
+      border-radius: 32px;
+      background: linear-gradient(135deg, #00C6FF, #0072FF);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-size: 22px;
+      font-weight: bold;
+      box-shadow: 0 8px 24px rgba(0, 114, 255, 0.45);
+    }
+    .header-banner {
+      height: 340px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 36px 20px 10px;
+      background-color: transparent;
+    }
+    .banner-text {
+      font-size: 64px;
+      font-weight: bold;
+      color: #FFFFFF;
+      text-align: center;
+      line-height: 1.15;
+      margin-bottom: 16px;
+    }
+    .subtitle {
+      font-size: 28px;
+      color: #CBD5E1;
+      text-align: center;
+    }
+    .pill {
+      padding: 8px 20px;
+      background-color: #38BDF8;
+      border-radius: 24px;
+      font-size: 16px;
+      margin-bottom: 20px;
+    }
+    .status-bar {
+      background-color: #111827;
+    }
+  </style>
+</head>
+<body>
+  <div class="header-banner">
+    <div class="pill">OPEN-SOURCE MOBILE CLIENT</div>
+    <div class="banner-text">Your AI Agents,<br/>Like an Email Inbox</div>
+    <div class="subtitle">Track, search, and triage coding sessions from anywhere</div>
+  </div>
+  <div class="phone-container">
+    <div class="status-bar">
+      <span>9:41</span>
+      <span>5G</span>
+      <span>🔋</span>
+    </div>
+    <div class="topbar">
+      <span>Agent Inbox</span>
+      <div class="dot"></div>
+      <span class="icon">🔍</span>
+      <span class="icon">⚙️</span>
+    </div>
+    <div class="filter-tabs">
+      <div class="tab active">All (12)</div>
+      <div class="tab">Unread (3)</div>
+      <div class="tab">Starred</div>
+      <div class="tab">Archived</div>
+    </div>
+    <div class="thread-list">
+      <!-- Thread 1 -->
+      <div class="thread">
+        <div class="thread-header">
+          <div class="agent-badge" style="background-color: #00BFFF;">agy</div>
+          <span class="thread-title">Implement OAuth2 PKCE refresh flow</span>
+        </div>
+        <div class="thread-body">Added unit tests for token rotation and verified 14/14 passing...</div>
+        <div class="thread-time">2m ago</div>
+      </div>
+      <!-- Thread 2 -->
+      <div class="thread">
+        <div class="thread-header">
+          <div class="agent-badge" style="background-color: #800080;">hermes</div>
+          <span class="thread-title">Optimize PostgreSQL query index</span>
+        </div>
+        <div class="thread-body">EXPLAIN ANALYZE dropped latency from 420ms to 18ms after adding...</div>
+        <div class="thread-time">14m ago</div>
+      </div>
+      <!-- Thread 3 -->
+      <div class="thread">
+        <div class="thread-header">
+          <div class="agent-badge" style="background-color: #00BFFF;">agy</div>
+          <span class="thread-title">Draft release notes for v1.4.0</span>
+        </div>
+        <div class="thread-body">Grouped 9 commits into Features, Bug Fixes, and Migration Notes...</div>
+        <div class="thread-time">1h ago</div>
+      </div>
+      <!-- Thread 4 -->
+      <div class="thread">
+        <div class="thread-header">
+          <div class="agent-badge" style="background-color: #800080;">hermes</div>
+          <span class="thread-title">Refactor Docker multi-stage build</span>
+        </div>
+        <div class="thread-body">Final image size reduced from 1.1GB down to 210MB using alpine...</div>
+        <div class="thread-time">3h ago</div>
+      </div>
+      <!-- Thread 5 -->
+      <div class="thread">
+        <div class="thread-header">
+          <div class="agent-badge" style="background-color: #00BFFF;">agy</div>
+          <span class="thread-title">Add dark mode toggle in Settings</span>
+        </div>
+        <div class="thread-body">Persisted theme preference in DataStore and updated preview...</div>
+        <div class="thread-time">Yesterday</div>
+      </div>
+    </div>
+    <div class="fab">+ New Session</div>
+  </div>
+</body>
+</html>
