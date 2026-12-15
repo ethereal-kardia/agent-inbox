@@ -1581,14 +1581,11 @@ def export_thread_markdown(
     state = get_state_store().get_thread_state(thread_id)
     summary = apply_state_override(summary, state)
 
-    if thread_id.startswith("hermes:"):
-        messages = HermesAdapter.get_messages(summary.external_id)
-    elif summary.agent == "opencode":
-        # opencode は AgyAdapter（brain ディレクトリ）にデータが無いため、従来は
-        # 本文ゼロの markdown を 200 で返していた（＝結果を受け取れない）。
-        messages = OpenCodeAdapter.get_messages(summary.external_id)
-    else:
-        messages = AgyAdapter.get_messages(summary.external_id)
+    # B186: 詳細/メッセージ一覧と同じ正準経路を通す。本文が空のメッセージ（ツール
+    # 呼び出しラッパー等）を export だけが数えない・内部通知を role=user のまま
+    # 出さない（B87 の件数一致契約）。実DB copy 実測: 同一スレッドで
+    # detail messages=584 に対し export message_count=895（差分311は空本文）。
+    messages = _load_thread_messages(summary)
 
     markdown, exported_count = _format_thread_markdown(
         summary,
