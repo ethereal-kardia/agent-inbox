@@ -2059,6 +2059,7 @@ class ReplyDispatcher:
             store.delete_active_run(row["thread_id"])
         except Exception:
             pass
+        cls._remove_temp_query_file(row.get("query_file"))
 
     @classmethod
     def _match_recovered_created_thread(cls, rec: dict) -> Optional[ThreadSummary]:
@@ -2100,8 +2101,35 @@ class ReplyDispatcher:
             if rec.get("thread_id") is None:
                 # 対応付かなかった（セッションを作らなかった）: 仮行だけ片付ける
                 cls._drop_created_row(pid)
+                cls._remove_temp_query_file(rec.get("query_file"))
                 cls._forget_created_run(rec)
         except Exception:
+            pass
+
+    @staticmethod
+    def _remove_temp_query_file(path: Optional[str]) -> None:
+        """一時クエリファイル（本文入り）を削除する（B202）。
+
+        bridge 再起動で reaper が消えると、adopted run の一時ファイルが誰にも
+        消されず /tmp に本文ごと残る（実測: 19 個・最大 1288 バイト）。
+        active_runs.query_file は DB 由来なので、任意パスを消さないよう
+        tempdir 直下の `agent_inbox_reply_*.txt` / `agent_inbox_new_*.txt` だけを対象にする。
+        """
+        if not path:
+            return
+        try:
+            base = os.path.basename(path)
+            if not base.endswith(".txt"):
+                return
+            if not (base.startswith("agent_inbox_reply_") or base.startswith("agent_inbox_new_")):
+                return
+            real = os.path.realpath(path)
+            temp_root = os.path.realpath(tempfile.gettempdir())
+            if os.path.dirname(real) != temp_root:
+                return
+            if os.path.isfile(real):
+                os.unlink(real)
+        except OSError:
             pass
 
     @classmethod
@@ -2113,10 +2141,18 @@ class ReplyDispatcher:
         既定 yolo のスレッドが残る（fail-open）。
         """
         pid = int(pid)
+        query_file = None
+        if cls._store is not None:
+            try:
+                row = cls._store.get_active_run(f"{cls.CREATED_ROW_PREFIX}{pid}", pid)
+                query_file = (row or {}).get("query_file")
+            except Exception:
+                query_file = None
         with cls._lock:
             cls._created_runs.pop(pid, None)
             cls._create_policy_info.pop(pid, None)
         cls._drop_created_row(pid)
+        cls._remove_temp_query_file(query_file)
         try:
             os.killpg(os.getpgid(pid), signal.SIGKILL)
         except Exception:
@@ -2189,6 +2225,8 @@ class ReplyDispatcher:
                 row = cls._store.get_active_run(thread_id, pid)
             except Exception:
                 row = None
+        # B202: 再起動前に書かれた本文入り一時ファイルを回収する（行からパスを読む）
+        cls._remove_temp_query_file((row or {}).get("query_file"))
         started_at = float(row["started_at"]) if row and row.get("started_at") is not None else now
         log_path = (row or {}).get("log_path") or ""
         if not log_path:
@@ -3100,6 +3138,8 @@ class ReplyDispatcher:
                     cwd=cwd,
                     # B82: 再起動後の pid 再利用を検出できるよう、起動時刻も残す
                     start_ticks=_proc_start_ticks(proc.pid),
+                    # B202: 再起動後に reaper が居なくなっても一時ファイルを回収できるよう残す
+                    query_file=temp_query_file,
                 )
             except Exception:
                 pass
@@ -3434,6 +3474,7 @@ class ReplyDispatcher:
         # 一覧に現れる前に終わっていた run: 完了通知の根拠を残して片付ける
         cls._store_finished_run(run)
         cls._drop_created_row(pid)
+        cls._remove_temp_query_file(rec.get("query_file"))
         try:
             RunQueue.pump(thread)
         except Exception:
