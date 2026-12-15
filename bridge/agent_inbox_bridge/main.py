@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 
+from .body_limit import BodyLimitMiddleware
 from .adapters import (
     AgyAdapter,
     HermesAdapter,
@@ -210,6 +211,10 @@ def download_app_apk():
         media_type="application/vnd.android.package-archive",
         filename="agent-inbox.apk",
     )
+
+# B189: JSON 系エンドポイントの本文サイズ上限（DoS 対策）。形状は CORS が外側に
+# なるよう CORSMiddleware より先に登録する（413 にも CORS ヘッダが付く）。
+app.add_middleware(BodyLimitMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
