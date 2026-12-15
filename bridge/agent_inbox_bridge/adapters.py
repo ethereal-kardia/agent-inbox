@@ -1715,9 +1715,24 @@ _OPENCODE_READONLY_FLAGS = ["--agent", "plan"]
 
 
 def normalize_exec_policy(policy: Optional[str]) -> str:
-    """不明値・空値は既定の yolo に正規化する（既存挙動を壊さない）。"""
-    value = (policy or "").strip().lower()
-    return value if value in VALID_EXEC_POLICIES else "yolo"
+    """未指定・空値は既定の yolo、解釈できない未知値は fail-closed で readonly。
+
+    B204: 同じ意味の正規化が state_store._normalize_exec_policy（B191）と2つあり、
+    こちらは未知値を yolo に丸めていた。resolve_exec_flags() はこの関数の結果から
+    実 argv を組むので、未知値（タイポ `read_only` 等）で `--yolo` /
+    `--dangerously-skip-permissions` / `--auto`＝全権限になっていた
+    （実測: resolve_exec_flags("hermes", "read_only") → ("yolo", "", ["--yolo"])）。
+    """
+    if policy is None:
+        return "yolo"
+    if isinstance(policy, str):
+        value = policy.strip().lower()
+        if not value:
+            return "yolo"
+        if value in VALID_EXEC_POLICIES:
+            return value
+    # 解釈できない値は最小権限へ（B191 と同じ方針）
+    return "readonly"
 
 
 def resolve_exec_flags(agent: str, policy: Optional[str]) -> Tuple[str, str, List[str]]:
@@ -4252,8 +4267,8 @@ class RunQueue:
             return thread
         raw = state.get("exec_policy")
         value = str(raw).strip().lower() if raw is not None else ""
-        # normalize_exec_policy は不明値を yolo に丸める（既定値互換）ため、
-        # 永続側の解釈不能な値はここで最小権限へ倒す（state_store と同じ方針）。
+        # B204: 永続側の解釈不能な値（および空）は最小権限へ倒す
+        # （normalize_exec_policy も B204 で同じ fail-closed に揃えた）。
         current = value if value in VALID_EXEC_POLICIES else "readonly"
         return cls._with_policy(thread, current)
 

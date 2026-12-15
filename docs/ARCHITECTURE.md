@@ -84,8 +84,10 @@ flowchart TB
 ## 実行権限ポリシー（exec_policy）
 
 `thread_states.exec_policy` に保存し、dispatch 時に実 argv へ解決する。値は `yolo` / `standard` / `readonly`
-（`bridge/agent_inbox_bridge/state_store.py` の `EXEC_POLICIES`）。未指定・不明値・空値は `yolo` に正規化する
-（既存スレッドの挙動を変えない）。DB に列が無い既存DBは起動時に `ALTER TABLE` で自動マイグレーションする。
+（`bridge/agent_inbox_bridge/state_store.py` の `EXEC_POLICIES`）。未指定・空値は `yolo`、解釈できない
+未知値は fail-closed で `readonly` に正規化する（B191/B204。`state_store._normalize_exec_policy` と
+`adapters.normalize_exec_policy` の2つとも同じ意味）。未指定の既定 `yolo` は既存スレッドの挙動を変えない。
+DB に列が無い既存DBは起動時に `ALTER TABLE` で自動マイグレーションする。
 
 指定経路:
 
@@ -176,6 +178,12 @@ B191: 保存済みの `exec_policy` が解釈できない値（タイポ例 `rea
 `--yolo` / `--dangerously-skip-permissions` / `--auto` になっていた（実測: 状態行に `read_only` を入れると
 detail/list とも `yolo`、`resolve_exec_flags("hermes","read_only")` → `('yolo','',['--yolo'])`）。
 未指定（NULL / 空文字）は従来どおり `yolo`。API のリクエスト値は従来どおり Literal で 422（未変更）。
+
+B204: 実 argv を組む `adapters.resolve_exec_flags()` が使う `adapters.normalize_exec_policy()` も
+同じ fail-closed に揃えた。それまでは未知値を `yolo` に丸めており、`resolve_exec_flags("hermes", "read_only")`
+→ `("yolo", "", ["--yolo"])`（agy/opencode も `--dangerously-skip-permissions` / `--auto`）＝全権限になっていた。
+現在は未知値で `readonly`（`-t …` / `--mode plan` / `--agent plan`）、未指定・空値は従来どおり `yolo`。
+未知 agent は従来どおり `yolo`（追加フラグなし）。
 
 B192: 作成時に指定した `exec_policy`（pending）と作成 run の追跡は、作成から 900 秒（TTL）で
 無条件に失効していた。長い初回プロンプト（15分超）の間に一覧取得が来ないと、pending が消えて

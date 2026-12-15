@@ -61,10 +61,11 @@ def test_resolve_exec_flags_table():
     assert resolve_exec_flags("agy", "yolo") == ("yolo", "", ["--dangerously-skip-permissions"])
     assert resolve_exec_flags("opencode", "yolo") == ("yolo", "", ["--auto"])
 
-    # 未指定・不正値は yolo にフォールバック（既存挙動を壊さない）
+    # 未指定・空は yolo にフォールバック（既存挙動を壊さない）
     assert resolve_exec_flags("hermes", None)[0] == "yolo"
-    assert resolve_exec_flags("hermes", "godmode")[0] == "yolo"
     assert resolve_exec_flags("hermes", "")[0] == "yolo"
+    # B204: 解釈できない未知値は fail-closed で readonly（B191 の保存値と同じ方針）
+    assert resolve_exec_flags("hermes", "godmode")[0] == "readonly"
 
     # hermes standard は --yolo を外すだけ（single-query 承認ゲートが危険コマンドを拒否）
     assert resolve_exec_flags("hermes", "standard") == ("standard", "", [])
