@@ -1661,34 +1661,44 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }.getOrNull()
 
-                val fetched = runCatching {
-                    BridgeApiClient.getThreadDetail(
+                // B183: 実行中は 2.5 秒ごとに詳細（全メッセージ付き）を取り直していた。
+                // 実測 192 メッセージのスレッドで 1 回 217KB(gzip) になり、長い run の間それを
+                // 回し続ける。末尾1ページ（最新 MESSAGE_PAGE_SIZE 件、同 16KB）だけを取り、
+                // 読み込み済みの過去分には触らず末尾だけマージする。
+                val page = runCatching {
+                    BridgeApiClient.getThreadMessages(
                         baseUrl = auth.baseUrl,
                         accessToken = auth.accessToken,
-                        threadId = threadId
+                        threadId = threadId,
+                        limit = MESSAGE_PAGE_SIZE,
+                        offset = 0,
+                        order = "desc"
                     )
                 }.getOrNull() ?: continue
 
                 val wasRunning = _uiState.value.runStatus?.running == true
                 if (_uiState.value.selectedThreadId == threadId) {
                     _uiState.update { state ->
-                        val keepOptimistic = fetched.messages.size <= initialMessageCount
+                        val detail = state.selectedDetail
+                        val keepOptimistic = page.total <= initialMessageCount
                         val mergedMessages = if (keepOptimistic) {
-                            state.selectedDetail?.messages ?: fetched.messages
+                            detail?.messages ?: page.items.asReversed()
                         } else {
-                            fetched.messages
+                            mergeNewestMessages(detail?.messages ?: emptyList(), page.items)
                         }
+                        val total = maxOf(page.total, mergedMessages.size)
                         state.copy(
-                            selectedDetail = fetched.copy(messages = mergedMessages),
-                            hasOlderMessages = if (keepOptimistic) state.hasOlderMessages else false,
-                            totalMessageCount = if (keepOptimistic) state.totalMessageCount else mergedMessages.size,
+                            selectedDetail = detail?.copy(messages = mergedMessages),
+                            hasOlderMessages = mergedMessages.size < total,
+                            totalMessageCount = total,
                             runStatus = run ?: state.runStatus,
                             queue = queue ?: state.queue
                         )
                     }
                 }
 
-                val runningNow = run?.running ?: (fetched.status == "running")
+                // run が取れなかった時は楽観更新済みの status にフォールバックする
+                val runningNow = run?.running ?: (_uiState.value.selectedDetail?.status == "running")
                 val queuedNow = queue?.total ?: 0
                 // running が true→false に落ちた瞬間（exit_code=-15 の中断も含む）は使用量を取り直す
                 if (wasRunning && !runningNow) {
@@ -1707,9 +1717,11 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else {
                     idleStreak += 1
-                    if (fetched.messages.size > initialMessageCount || idleStreak >= 3) {
-                        // 返信完了時
+                    if (page.total > initialMessageCount || idleStreak >= 3) {
+                        // 返信完了時。詳細はポーリング用の1リクエストで最新化したいので、
+                        // pollingOwnsDetail を手放してから一覧＋詳細を更新する。
                         refreshContextUsage(threadId)
+                        replyPollJob = null
                         refreshThreads()
                         return@launch
                     }

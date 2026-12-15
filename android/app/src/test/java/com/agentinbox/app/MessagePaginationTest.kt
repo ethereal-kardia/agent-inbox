@@ -3,6 +3,7 @@ package com.agentinbox.app
 import com.agentinbox.app.data.ThreadMessage
 import com.agentinbox.app.data.ThreadMessagesResponse
 import com.agentinbox.app.data.ThreadSummary
+import com.agentinbox.app.ui.mergeNewestMessages
 import com.agentinbox.app.ui.mergeOlderMessages
 import com.agentinbox.app.ui.remainingOlderMessageCount
 import com.agentinbox.app.ui.toThreadDetail
@@ -37,6 +38,38 @@ class MessagePaginationTest {
     fun mergeOlderMessagesHandlesEmptyOlderList() {
         val existing = listOf(msg("m1"), msg("m2"))
         assertEquals(existing, mergeOlderMessages(existing, emptyList()))
+    }
+
+    @Test
+    fun mergeNewestMessagesKeepsLoadedHistoryAndAppendsNewTail() {
+        // 既存は最新50件を昇順で保持（過去ページも読み込み済み）
+        val existing = (1..50).map { msg("m$it") }
+        // bridge は order=desc: 新しい順に 45..50 + 新着 51,52
+        val newestDesc = (52 downTo 45).map { msg("m$it") }
+        val merged = mergeNewestMessages(existing, newestDesc)
+        assertEquals((1..52).map { "m$it" }, merged.map { it.id })
+    }
+
+    @Test
+    fun mergeNewestMessagesTrimsOptimisticLocalMessagesPresentInServerTail() {
+        val existing = listOf(msg("m1"), msg("m2"), msg("local-optimistic"))
+        val newestDesc = listOf(msg("m3"), msg("m2"), msg("m1"))
+        val merged = mergeNewestMessages(existing, newestDesc)
+        assertEquals(listOf("m1", "m2", "m3"), merged.map { it.id })
+    }
+
+    @Test
+    fun mergeNewestMessagesFallsBackToTailWhenNoOverlap() {
+        val existing = listOf(msg("m1"), msg("m2"))
+        val newestDesc = listOf(msg("m5"), msg("m4"), msg("m3"))
+        val merged = mergeNewestMessages(existing, newestDesc)
+        assertEquals(listOf("m3", "m4", "m5"), merged.map { it.id })
+    }
+
+    @Test
+    fun mergeNewestMessagesHandlesEmptyTail() {
+        val existing = listOf(msg("m1"), msg("m2"))
+        assertEquals(existing, mergeNewestMessages(existing, emptyList()))
     }
 
     @Test

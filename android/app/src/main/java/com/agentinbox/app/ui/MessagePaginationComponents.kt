@@ -37,6 +37,27 @@ fun mergeOlderMessages(
     return if (olderAsc.isEmpty()) existing else olderAsc + existing
 }
 
+/**
+ * 末尾ページ（order=desc の最新 N 件）を、読み込み済みのメッセージ列へ末尾側だけマージする。
+ *
+ * B183: 実行中ポーリングが詳細（全メッセージ）を取り直していた間は使っていなかったが、
+ * ポーリングを末尾1ページ取得に変えたため、既存の読み込み済み過去分を捨てずに新着だけを足す。
+ * `newestDesc` は bridge の order=desc（新しい順）。既存列は昇順（古い→新しい）。
+ * 接続点は「newestDesc の最先頭（＝古い側の端）の id」を既存列で探して決める
+ * （両者は同じサーバー順序なので id で一致する。見つからない時は newDesc を正とする）。
+ */
+fun mergeNewestMessages(
+    existing: List<ThreadMessage>,
+    newestDesc: List<ThreadMessage>
+): List<ThreadMessage> {
+    if (newestDesc.isEmpty()) return existing
+    val newestAsc = newestDesc.asReversed()
+    val anchor = newestAsc.first().id
+    val idx = existing.indexOfFirst { it.id == anchor }
+    if (idx < 0) return newestAsc
+    return existing.take(idx) + newestAsc
+}
+
 fun remainingOlderMessageCount(loadedCount: Int, totalCount: Int): Int {
     return (totalCount - loadedCount).coerceAtLeast(0)
 }

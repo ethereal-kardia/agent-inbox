@@ -560,6 +560,31 @@ RAM を枯渇させ、N1 通知・N2 キューを含む全 API を落とせた
 - `test_upload_body_limit.py` 4件（Content-Length 事前拒否で消費0 / chunked は上限+1chunkで停止 /
   小さい Content-Length 偽装でもストリーム側で拒否 / 実HTTPで 1024 bytes は200・1025 bytes は413）
 
+## 実行中ポーリングの取得量（B183）
+
+`startReplyPolling` は 2.5 秒ごとに `/run`・`/queue` と「詳細」を取り直していたが、詳細
+（`GET /threads/{id}`）は**全メッセージ**を含むため、長いスレッドでは毎回巨大なレスポンスを
+読み捨てていた（隔離 :8766 実測、gzip 後の on-wire バイト数）:
+
+| スレッドのメッセージ数 | `/threads/{id}` (gzip) | `/threads/{id}/messages?limit=50&order=desc` (gzip) |
+|---|---|---|
+| 212 | 100,378 B | 17,606 B |
+| 192 | 216,925 B | 15,946 B |
+| 156 | 124,415 B | 20,736 B |
+
+さらに詳細置き換えで読み込み済みの過去ページ（`loadOlderMessages` の結果）を捨て、
+`hasOlderMessages` を false に戻していた。
+
+- ポーリングのメッセージ取得を `/threads/{id}/messages?limit=MESSAGE_PAGE_SIZE&offset=0&order=desc`
+  に変更。既存の読み込み済みメッセージ列へ末尾1ページだけを `mergeNewestMessages` でマージする
+  （接続点は新ページ最古 id の既存列内位置。見つからない時は新ページを正とする）
+- `hasOlderMessages` は `merged.size < totalMessageCount` で判定、`totalMessageCount` は
+  `max(total, merged.size)`（過去ページを読み込んだまま New が来ても失われない）
+- run が取れなかった時の `running` 判定は楽観更新済みの `selectedDetail.status` にフォールバック
+- 完了時は `replyPollJob = null`（`pollingOwnsDetail` を手放す）してから `refreshThreads()` を呼び、
+  詳細1回で status 等を最新化する（従来は詳細が更新されないまま終わっていた）
+- テスト: `MessagePaginationTest` に `mergeNewestMessages` 4件（計9件）
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。
