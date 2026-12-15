@@ -377,6 +377,10 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   判定し、停止直後に完了通知・完了表示が出ていた（実測: cancel 後の記録 exit_code=None →
   修正後 -15、`/runs?finished_only=true` と `finished_run_history` の両方に -15）。
   cancel を経由しない adopted run の終了は従来どおり `null`（推測しない）。
+  B168: watcher 経路の終了記録後にも `_clear_cancelling(thread_id, pid)` を呼ぶ（記録の後）。
+  従来は is_running 経路だけが clear しており、watcher が先に終了を観測した通常ケースでは
+  cancel した adopted run の `_cancelling_pid` / `_cancelling` がスレッドに残り続けた
+  （実測: watcher の記録後も `_cancelling_pid = {'hermes:...': pid}` が残留）。
   既に新しい終了 run がある場合・同じ pid の二度目は記録しない（冪等）。
   watcher は従来どおり `(thread_id, pid)` で1本に集約し、boot 後にキュー用の `on_exit` が
   遅れて渡されても `_adopted_on_exit` 経由で呼ばれる（B72 のキュー継続と共存）。

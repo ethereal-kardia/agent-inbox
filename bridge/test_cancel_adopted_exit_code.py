@@ -155,6 +155,52 @@ def test_cancel_adopted_records_sigterm_exit_code(tmp_path, monkeypatch):
             _kill(proc)
 
 
+def _wait_watcher_record(thread_id: str, timeout: float = 8.0):
+    """watcher 経路だけで終了記録が載り、後始末まで終わるのを待つ（is_running を呼ばない）。
+
+    記録直後〜フラグ clear の間は `record_adopted_exit` の DB 書き込みで数 ms 空くので、
+    「記録が載った」だけで判定せずフラグが消えるまで待つ。
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        record = ReplyDispatcher._last_runs.get(thread_id)
+        if (
+            record is not None
+            and record.finished_at is not None
+            and thread_id not in ReplyDispatcher._cancelling_pid
+        ):
+            return record
+        time.sleep(0.05)
+    return ReplyDispatcher._last_runs.get(thread_id)
+
+
+def test_watcher_clears_cancelling_flag_after_recording(tmp_path, monkeypatch):
+    """B168: watcher 経路の終了記録後に「中断中」フラグが残らない。
+
+    修正前: watcher が record_adopted_exit を済ませても `_cancelling_pid` /
+    `_cancelling` がスレッドに残り続けた（is_running 経路だけが clear していた非対称）。
+    """
+    bin_path = _fake_hermes(tmp_path)
+    monkeypatch.setenv("HERMES_BIN", bin_path)
+    thread = _thread()
+    proc = None
+    try:
+        _, proc = _adopt(tmp_path, thread, [bin_path, "chat", "--resume", SID])
+        # boot（lifespan）と同じく、on_exit 無しの watcher を張る
+        ReplyDispatcher.watch_adopted_run(thread.id, proc.pid)
+        assert ReplyDispatcher.cancel(thread) is True
+        assert ReplyDispatcher._cancelling_pid.get(thread.id) == proc.pid  # cancel 直後は立つ
+        assert _wait_dead(proc) is True
+        record = _wait_watcher_record(thread.id)
+        assert record is not None and record.finished_at is not None
+        assert record.exit_code == -15
+        assert thread.id not in ReplyDispatcher._cancelling_pid
+        assert thread.id not in ReplyDispatcher._cancelling
+    finally:
+        if proc is not None:
+            _kill(proc)
+
+
 def test_adopted_run_without_cancel_keeps_null_exit_code(tmp_path, monkeypatch):
     """cancel していない adopted run の exit_code は推測せず None のまま。"""
     bin_path = _fake_hermes(tmp_path)

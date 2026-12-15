@@ -2257,6 +2257,12 @@ class ReplyDispatcher:
                     cls.record_adopted_exit(thread_id, pid)
                 except Exception:
                     pass
+                # B168: record_adopted_exit は `_cancelling_pid` を見て「cancel で止めた run」を
+                # 判定する（B167）。clear はその後に（is_running 経路と同じ順序）。watcher は
+                # 通常の終了観測経路なので、ここで消さないと cancel した adopted run の
+                # 「中断中」フラグがスレッドに残り続けていた（is_running 経路だけが clear する非対称）。
+                with cls._lock:
+                    cls._clear_cancelling(thread_id, pid)
                 if cls._store is not None:
                     try:
                         cls._store.delete_active_run_if_pid(thread_id, pid)
