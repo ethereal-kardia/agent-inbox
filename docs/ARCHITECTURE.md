@@ -513,6 +513,22 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
 - bridge 起動時（lifespan）にも1回実行し、既存の滞留行を掃除する（`[pair] purged N ...` をログ）
 - 未使用で有効なトークン・使用済み端末（`paired_devices`）には触らない。API 仕様は不変
 
+## スレッド切替時の runStatus 持ち越し（B180）
+
+スレッドを切り替えても Android の `InboxViewModel.selectThread()` は `runStatus` を
+クリアしておらず、`InboxScreen` の実行カード条件（`isRunning || runStatus.isWorthShowing(now)`）と
+`sendReply()` のキュー判定（`runStatus?.running == true`）が**別スレッドの実行状態**を参照していた。
+結果: 実行中スレッドAから idle スレッドBへ移ると、B に A の実行カード（ログ末尾・経過時間）が
+ずっと残り（A のポーリングは切替時に停止するため running=true のまま）、B への返信も
+`/reply` ではなく `/queue` 経路へ回っていた。
+
+- `Models.kt`: `runStatusForThread(run, threadId)`（thread_id が一致する時だけ返す）、
+  `shouldShowRunCardForThread(...)`、`isRunActiveForThread(...)` を追加
+- `selectThread()` で `runStatus = null` にクリア（`queue` / `contextUsage` と同じ扱い）
+- `InboxScreen` の実行カード表示・引数、`sendReply()` の実行中判定、cancel 成功時の
+  `runStatus.copy(running=false)` をすべて thread_id 一致時のみに限定
+- 新規 JUnit `StaleRunStatusTest` 3件（別スレッドの runStatus 遮断・カード条件・返信ルート）
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。

@@ -33,6 +33,7 @@ import com.agentinbox.app.data.ContextUsageResponse
 import com.agentinbox.app.data.ReplyRoute
 import com.agentinbox.app.data.ThreadQueueResponse
 import com.agentinbox.app.data.resolveReplyRoute
+import com.agentinbox.app.data.isRunActiveForThread
 import com.agentinbox.app.data.shouldQueueAfterReplyConflict
 import com.agentinbox.app.data.shouldKeepPolling
 import com.agentinbox.app.data.replyPollDeadlineAfterObservation
@@ -771,6 +772,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 selectedThreadId = threadId,
                 isLoadingDetail = true,
                 queue = null,
+                // 別スレッドの実行状態（経過時間・実行カード・停止対象）を持ち越さない
+                runStatus = null,
                 // 別スレッドの使用量を出したままにしない（取得できるまでピルは非表示）
                 contextUsage = null,
                 hasOlderMessages = false,
@@ -1126,7 +1129,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         val prevCount = detail.messages.size
 
         // 実行中の送信はキューに積む（多重 dispatch を避ける。B53）
-        val isRunActive = detail.status == "running" || _uiState.value.runStatus?.running == true
+        // 別スレッドの runStatus（切替直後に残ることがある）を実行中と誤認しない
+        val isRunActive = isRunActiveForThread(
+            detailStatus = detail.status,
+            runStatus = _uiState.value.runStatus,
+            threadId = threadId
+        )
         if (resolveReplyRoute(isRunActive) == ReplyRoute.ENQUEUE) {
             enqueueReply(
                 auth = auth,
@@ -1528,7 +1536,9 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                         isCancelling = false,
                         selectedDetail = updatedDetail,
                         threads = updatedList,
-                        runStatus = state.runStatus?.copy(running = false),
+                        runStatus = if (state.runStatus?.threadId == threadId) {
+                            state.runStatus.copy(running = false)
+                        } else state.runStatus,
                         errorMessage = getApplication<Application>().getString(R.string.run_cancelled)
                     )
                 }

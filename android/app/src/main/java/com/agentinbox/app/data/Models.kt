@@ -699,9 +699,35 @@ fun parseIsoMillis(value: String): Long? =
 fun ThreadRunStatus?.isWorthShowing(nowMillis: Long, visibleWindowMs: Long = RUN_FINISHED_VISIBLE_MS): Boolean {
     val run = this ?: return false
     if (run.running) return true
-    val finished = run.finishedAt?.let { parseIsoMillis(it) } ?: return false
+    val finished = run.finishedAt?.let(::parseIsoMillis) ?: return false
     return nowMillis - finished in 0..visibleWindowMs
 }
+
+/**
+ * 指定スレッドに属する runStatus だけを返す（別スレッドの実行状態を持ち越さない）。
+ *
+ * スレッドを切り替えた直後は前のスレッドの runStatus が残っていることがあるため、
+ * 実行カードの表示・返信のキュー判定は必ずこの関数を通す。
+ */
+fun runStatusForThread(run: ThreadRunStatus?, threadId: String?): ThreadRunStatus? {
+    if (run == null || threadId == null) return null
+    return if (run.threadId == threadId) run else null
+}
+
+/** 表示中スレッドの実行カードを出すか。別スレッドの runStatus は無視する。 */
+fun shouldShowRunCardForThread(
+    detailThreadId: String,
+    detailIsRunning: Boolean,
+    runStatus: ThreadRunStatus?,
+    nowMillis: Long
+): Boolean = detailIsRunning || runStatusForThread(runStatus, detailThreadId).isWorthShowing(nowMillis)
+
+/** 表示中スレッドが実行中か（詳細の status またはそのスレッドの runStatus）。 */
+fun isRunActiveForThread(
+    detailStatus: String?,
+    runStatus: ThreadRunStatus?,
+    threadId: String?
+): Boolean = detailStatus == "running" || runStatusForThread(runStatus, threadId)?.running == true
 
 /** 経過秒は startedAt から毎秒計算し直す（ポーリング間隔に依存させない）。 */
 fun liveElapsedSeconds(run: ThreadRunStatus, nowMillis: Long): Long {

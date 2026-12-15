@@ -173,7 +173,8 @@ import com.agentinbox.app.data.ThreadRunStatus
 import com.agentinbox.app.data.ThreadQueueItem
 import com.agentinbox.app.data.ContextUsageResponse
 import com.agentinbox.app.data.formatElapsed
-import com.agentinbox.app.data.isWorthShowing
+import com.agentinbox.app.data.runStatusForThread
+import com.agentinbox.app.data.shouldShowRunCardForThread
 import com.agentinbox.app.data.liveElapsedSeconds
 import com.agentinbox.app.data.ThreadSummary
 import com.agentinbox.app.data.formatFilterChipLabel
@@ -1732,7 +1733,14 @@ private fun ThreadDetailPane(
         val listState = rememberLazyListState()
         val detailScope = rememberCoroutineScope()
         val isRunning = detail.status == "running"
-        val showRunCard = isRunning || runStatus.isWorthShowing(System.currentTimeMillis())
+        // 別スレッドの runStatus が残っていても、このスレッドの実行カード・経過時間・停止対象に使わない
+        val activeRunStatus = runStatusForThread(runStatus, detail.id)
+        val showRunCard = shouldShowRunCardForThread(
+            detailThreadId = detail.id,
+            detailIsRunning = isRunning,
+            runStatus = runStatus,
+            nowMillis = System.currentTimeMillis()
+        )
         val headerOffset = if (hasOlderMessages) 1 else 0
         val totalItems = headerOffset + displayedMessages.size + if (showRunCard) 1 else 0
         val density = LocalDensity.current
@@ -1894,7 +1902,7 @@ private fun ThreadDetailPane(
                 if (showRunCard) {
                     item(key = "agent-working-indicator") {
                         AgentRunCard(
-                            run = runStatus,
+                            run = activeRunStatus,
                             fallbackRunning = isRunning,
                             isCancelling = isCancelling,
                             onCancelRun = onCancelRun
