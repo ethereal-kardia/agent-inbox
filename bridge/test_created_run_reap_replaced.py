@@ -249,6 +249,15 @@ def test_created_run_leaves_no_stale_active_row(client, monkeypatch):
 
     assert _wait_until(lambda: not ReplyDispatcher.is_running(tid))
     assert _wait_until(lambda: pid1 in _history_pids(store, tid)), _history_pids(store, tid)
+    # B176: `is_running()` は proc.poll() が終了を返した時点で False になるが、reaper は
+    # その後で履歴を書き、最後に active_runs 行を消す（B118 と同じ同期不足）。
+    # 行の消滅を猶予つきで待たないと、負荷時に「消える前の行」を見て flake する
+    # （実測: full pytest 1 failed / 620 passed、4ファイル連続6回中1回
+    #  test_created_run_reap_replaced.py:254 で pid2 の行が残存）。
+    assert _wait_until(
+        lambda: not any(int(r["pid"]) in (pid1, pid2) for r in store.list_active_runs()),
+        timeout=5.0,
+    ), store.list_active_runs()
     active_pids = {int(r["pid"]) for r in store.list_active_runs()}
     assert pid1 not in active_pids, active_pids
     assert pid2 not in active_pids, active_pids

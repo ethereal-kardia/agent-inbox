@@ -134,7 +134,13 @@ def test_recover_drops_item_that_fails_to_start(tmp_path, monkeypatch):
     db = str(tmp_path / "state.db")
     store = StateStore(db)
     RunQueue.attach(store)
-    RunQueue.enqueue(_thread(), "boom")
+    # B176: 共有 ID `hermes:h1` は先行テストの reaper スレッドが「終了後の pump」で
+    # 起こし得るため、このテスト専用の ID を使う。他テストの fake プロセス（sleep 0.3s 等）の
+    # reaper が本テストの monkeypatch（is_running=False / dispatch=Failure）越しに
+    # このキューの先頭を横取りすると started=[] で flake する
+    # （実測: full pytest で `assert []` / test_queue_persist.py:146）。
+    tid = "hermes:recover-fail-isolated"
+    RunQueue.enqueue(_thread(thread_id=tid), "boom")
 
     def _fail(cls, t, m):
         raise FileNotFoundError("hermes binary not found")
@@ -145,7 +151,7 @@ def test_recover_drops_item_that_fails_to_start(tmp_path, monkeypatch):
     started = RunQueue.recover_stale()
     assert started and started[0]["pid"] is None
     assert "hermes binary not found" in started[0]["error"]
-    assert RunQueue.count("hermes:h1") == 0
+    assert RunQueue.count(tid) == 0
     assert store.count_run_queue_items() == 0
 
 
