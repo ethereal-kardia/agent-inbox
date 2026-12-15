@@ -164,6 +164,11 @@ class ThreadQueueAddResponse(BaseModel):
     pid: Optional[int] = None
     position: int = 0
     total: int = 0
+    # B175: 即時 dispatch 時は /reply と同じく要求値・実効値・降格 note を返す。
+    # queued はまだ dispatch していないので実効値は None（要求値のみ）。
+    exec_policy: Optional[str] = None
+    requested_exec_policy: Optional[str] = None
+    policy_note: Optional[str] = None
 
 
 class ThreadQueueDeleteResponse(BaseModel):

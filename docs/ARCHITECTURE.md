@@ -166,6 +166,8 @@ flowchart TB
 | opencode | readonly | readonly | `--agent plan` | |
 
 `POST /reply` のレスポンスには要求値 `requested_exec_policy`、実効値 `exec_policy`、降格理由 `policy_note` が入る。
+`POST /threads` と `POST /queue`（空いていて `status="dispatched"` の即時 dispatch）も同じ3項目を返す（B160/B175）。
+例外は `POST /queue` の `status="queued"` で、まだ dispatch 前なので実効値は `null`、要求値だけを返す。
 未知 agent は `yolo`（追加フラグなし）。
 
 readonly の `-t` には **`vision` を入れてはいけない**（B122）。hermes は起動時に「要求したツールセットが

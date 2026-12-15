@@ -1721,6 +1721,17 @@ def enqueue_thread_message(
     # （前に残っていた項目が先に dispatch されることがある）。実際にキューから消えたかで判定する。
     still_queued = any(entry["id"] == item.id for entry in RunQueue.items(thread_id))
     status = "dispatched" if (pid is not None and not still_queued) else "queued"
+    # B175: 即時 dispatch は /reply と同じ契約で実効ポリシー（agy/opencode の
+    # standard→readonly 降格を含む）を返す。queued は dispatch 前なので要求値だけ。
+    if status == "dispatched":
+        policy_info = ReplyDispatcher.last_policy_info(thread_id)
+        reported_exec = policy_info.get("exec_policy", summary.exec_policy)
+        reported_requested = policy_info.get("requested_exec_policy", summary.exec_policy)
+        reported_note = policy_info.get("policy_note")
+    else:
+        reported_exec = None
+        reported_requested = summary.exec_policy
+        reported_note = None
     return ThreadQueueAddResponse(
         thread_id=thread_id,
         item_id=item.id,
@@ -1728,6 +1739,9 @@ def enqueue_thread_message(
         pid=pid if status == "dispatched" else None,
         position=0 if status == "dispatched" else total,
         total=total,
+        exec_policy=reported_exec,
+        requested_exec_policy=reported_requested,
+        policy_note=reported_note,
     )
 
 
