@@ -78,6 +78,25 @@ def clear_auth_cache() -> None:
         _DEVICE_CACHE.clear()
 
 
+def _parse_labels_json(labels_json) -> list[str] | None:
+    """thread_states.labels_json を安全に list[str] へ読む。
+
+    壊れた1行（非JSON・JSONの非リスト・非文字列要素）で
+    get_all_thread_states() / get_thread_state() 全体が例外になると、
+    GET /threads や /stats・/backup/export まで端末全体が 500 になる。
+    読めない値は「ラベル無し（None）」として扱い、文字列要素だけを残す。
+    """
+    if not labels_json:
+        return None
+    try:
+        parsed = json.loads(labels_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return [item for item in parsed if isinstance(item, str)]
+
+
 def _normalize_exec_policy(value) -> str:
     """保存済みの exec_policy 値を正規化する。
 
@@ -449,7 +468,7 @@ class StateStore:
                     "unread": bool(unread) if unread is not None else None,
                     "starred": bool(starred) if starred is not None else None,
                     "archived": bool(archived) if archived is not None else None,
-                    "labels": json.loads(labels_json) if labels_json else None,
+                    "labels": _parse_labels_json(labels_json),
                     "updated_at": updated_at,
                     "pinned": bool(pinned) if pinned is not None else None,
                     "custom_title": custom_title,
@@ -485,7 +504,7 @@ class StateStore:
                     "unread": bool(unread) if unread is not None else None,
                     "starred": bool(starred) if starred is not None else None,
                     "archived": bool(archived) if archived is not None else None,
-                    "labels": json.loads(labels_json) if labels_json else None,
+                    "labels": _parse_labels_json(labels_json),
                     "updated_at": updated_at,
                     "pinned": bool(pinned) if pinned is not None else None,
                     "custom_title": custom_title,
@@ -561,7 +580,7 @@ class StateStore:
             "unread": bool(unread) if unread is not None else None,
             "starred": bool(starred) if starred is not None else None,
             "archived": bool(archived) if archived is not None else None,
-            "labels": json.loads(labels_json) if labels_json else None,
+            "labels": _parse_labels_json(labels_json),
             "updated_at": updated_at,
             "pinned": bool(pinned) if pinned is not None else None,
             "custom_title": custom_title,
@@ -1315,7 +1334,7 @@ class StateStore:
                             "unread": bool(ex_unread) if ex_unread is not None else None,
                             "starred": bool(ex_starred) if ex_starred is not None else None,
                             "archived": bool(ex_archived) if ex_archived is not None else None,
-                            "labels": json.loads(ex_labels_json) if ex_labels_json else None,
+                            "labels": _parse_labels_json(ex_labels_json),
                             "pinned": bool(ex_pinned) if ex_pinned is not None else None,
                             "custom_title": ex_custom_title,
                             "note": ex_note,
