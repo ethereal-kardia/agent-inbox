@@ -684,19 +684,31 @@ class StateStore:
                 "SELECT thread_id, pid, started_at, agent, log_path, cwd, start_ticks, query_file "
                 "FROM active_runs"
             ).fetchall()
-        return [
-            {
+        # B197: 1行の壊れた pid（非数値）でリスト全体が例外になると、起動時の
+        # adopt_persisted_runs が止まり、後続の RunQueue.attach / watch_adopted_run /
+        # recover_stale まで巻き込まれて再起動前のキューと完了通知が復元されない。
+        # 壊れた行だけ読み飛ばして残りを返す。
+        items: list[dict] = []
+        for tid, pid, started_at, agent, log_path, cwd, start_ticks, query_file in rows:
+            try:
+                pid_value = int(pid)
+            except (TypeError, ValueError):
+                print(
+                    f"[state] skip corrupt active_runs row thread={tid!r}: pid={pid!r}",
+                    flush=True,
+                )
+                continue
+            items.append({
                 "thread_id": tid,
-                "pid": int(pid),
+                "pid": pid_value,
                 "started_at": started_at,
                 "agent": agent,
                 "log_path": log_path,
                 "cwd": cwd,
                 "start_ticks": start_ticks,
                 "query_file": query_file,
-            }
-            for tid, pid, started_at, agent, log_path, cwd, start_ticks, query_file in rows
-        ]
+            })
+        return items
 
     def get_active_run(self, thread_id: str, pid: int | None = None) -> dict | None:
         """実行中 run の行を取得する（pid 指定時は一致する行だけ）。"""
@@ -779,19 +791,28 @@ class StateStore:
                 "SELECT thread_id, agent, pid, started_at, finished_at, exit_code, log_path, cwd "
                 "FROM finished_runs ORDER BY finished_at DESC"
             ).fetchall()
-        return [
-            {
-                "thread_id": tid,
-                "agent": agent,
-                "pid": int(pid) if pid is not None else None,
-                "started_at": started_at,
-                "finished_at": finished_at,
-                "exit_code": int(exit_code) if exit_code is not None else None,
-                "log_path": log_path,
-                "cwd": cwd,
-            }
-            for tid, agent, pid, started_at, finished_at, exit_code, log_path, cwd in rows
-        ]
+        # B197: 壊れた pid/exit_code の1行で全履歴が例外になると、起動時の
+        # attach_store が何も復元せず完了通知(N1)が落ちる。壊れた行だけ読み飛ばす。
+        items: list[dict] = []
+        for tid, agent, pid, started_at, finished_at, exit_code, log_path, cwd in rows:
+            try:
+                items.append({
+                    "thread_id": tid,
+                    "agent": agent,
+                    "pid": int(pid) if pid is not None else None,
+                    "started_at": started_at,
+                    "finished_at": finished_at,
+                    "exit_code": int(exit_code) if exit_code is not None else None,
+                    "log_path": log_path,
+                    "cwd": cwd,
+                })
+            except (TypeError, ValueError):
+                print(
+                    f"[state] skip corrupt finished_runs row thread={tid!r}: pid={pid!r} exit_code={exit_code!r}",
+                    flush=True,
+                )
+                continue
+        return items
 
     def delete_finished_run(self, thread_id: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:
@@ -860,19 +881,28 @@ class StateStore:
         params.append(int(limit))
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(query, params).fetchall()
-        return [
-            {
-                "thread_id": tid,
-                "agent": agent,
-                "pid": int(pid) if pid is not None else None,
-                "started_at": started_at,
-                "finished_at": finished_at,
-                "exit_code": int(exit_code) if exit_code is not None else None,
-                "log_path": log_path,
-                "cwd": cwd,
-            }
-            for tid, agent, pid, started_at, finished_at, exit_code, log_path, cwd in rows
-        ]
+        # B197: 壊れた pid/exit_code の1行で履歴全体が例外になると、通知の差分取得が
+        # メモリ分だけに落ちて古い完了が返らなくなる。壊れた行だけ読み飛ばす。
+        items: list[dict] = []
+        for tid, agent, pid, started_at, finished_at, exit_code, log_path, cwd in rows:
+            try:
+                items.append({
+                    "thread_id": tid,
+                    "agent": agent,
+                    "pid": int(pid) if pid is not None else None,
+                    "started_at": started_at,
+                    "finished_at": finished_at,
+                    "exit_code": int(exit_code) if exit_code is not None else None,
+                    "log_path": log_path,
+                    "cwd": cwd,
+                })
+            except (TypeError, ValueError):
+                print(
+                    f"[state] skip corrupt finished_run_history row thread={tid!r}: pid={pid!r} exit_code={exit_code!r}",
+                    flush=True,
+                )
+                continue
+        return items
 
     def delete_finished_run_history(self, thread_id: str | None = None) -> int:
         with sqlite3.connect(self.db_path) as conn:

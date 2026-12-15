@@ -127,19 +127,40 @@ async def lifespan(_app: FastAPI):
         except Exception as exc:
             print(f"[search] agy index warmup failed: {exc}", flush=True)
     # B55: キューの永続化を接続し、再起動で取り残された実行中 run を拾い直す
+    # B197: 復元の各段を独立させ、1段の失敗が残りを巻き込まないようにする
+    # （adopt の例外で RunQueue.attach ごと止まると、再起動前のキュー項目がメモリへ
+    #  戻らず、API からも見えないまま永久に dispatch されない）。
+    _queue_store = None
     try:
         _queue_store = StateStore()
         ReplyDispatcher.attach_store(_queue_store)
-        ReplyDispatcher.adopt_persisted_runs(_queue_store)
-        RunQueue.attach(_queue_store)
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
-            # B74: 引き継いだ run は reaper を持たないので、boot 時点で終了監視を張る。
-            # これが無いと「bridge 再起動を跨いだ run」の完了が通知対象に一切残らない。
-            for _row in ReplyDispatcher.adopted_runs():
-                ReplyDispatcher.watch_adopted_run(_row["thread_id"], _row["pid"])
-            RunQueue.recover_stale()
     except Exception as exc:  # 復元失敗で bridge 自体を起動不能にしない
         print(f"[run_queue] persistence attach failed: {exc}", flush=True)
+    adopted_ok = False
+    if _queue_store is not None:
+        try:
+            ReplyDispatcher.adopt_persisted_runs(_queue_store)
+            adopted_ok = True
+        except Exception as exc:
+            print(f"[run_queue] adopt persisted runs failed: {exc}", flush=True)
+        try:
+            RunQueue.attach(_queue_store)
+        except Exception as exc:
+            print(f"[run_queue] queue restore failed: {exc}", flush=True)
+        if not os.environ.get("PYTEST_CURRENT_TEST") and adopted_ok:
+            # B74: 引き継いだ run は reaper を持たないので、boot 時点で終了監視を張る。
+            # これが無いと「bridge 再起動を跨いだ run」の完了が通知対象に一切残らない。
+            # adopt が途中で失敗した時は recover_stale を走らせない（生きている run の
+            # 二重 dispatch を避ける）。
+            for _row in ReplyDispatcher.adopted_runs():
+                try:
+                    ReplyDispatcher.watch_adopted_run(_row["thread_id"], _row["pid"])
+                except Exception as exc:
+                    print(f"[run_queue] adopt watcher failed: {exc}", flush=True)
+            try:
+                RunQueue.recover_stale()
+            except Exception as exc:
+                print(f"[run_queue] recover stale failed: {exc}", flush=True)
     # B63: 起動時に未使用の古い端末（スモーク等の残骸）を失効させる
     try:
         pruned = StateStore().auto_prune_devices()
