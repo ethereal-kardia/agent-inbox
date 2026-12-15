@@ -104,6 +104,7 @@ from .uploads import (
     cleanup_uploaded_files,
     delete_uploaded_file,
     list_uploaded_files,
+    read_upload_body,
     resolve_uploaded_file,
     save_uploaded_bytes,
 )
@@ -2024,9 +2025,10 @@ async def upload_file(
     x_filename: Optional[str] = Header(default=None, alias="X-Filename"),
     _auth=Depends(authenticate_user),
 ):
-    data = await request.body()
     content_type = request.headers.get("content-type", "application/octet-stream")
     try:
+        # B182: 上限を超える本文は全体をバッファせずに読むのを止める
+        data = await read_upload_body(request)
         saved = save_uploaded_bytes(
             data=data,
             filename=x_filename,

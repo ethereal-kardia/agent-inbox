@@ -28,6 +28,33 @@ def sanitize_filename(raw_name: Optional[str]) -> str:
     return cleaned
 
 
+async def read_upload_body(request, max_bytes: Optional[int] = None) -> bytes:
+    """アップロード本文を上限つきでストリーム読み出しする（B182）。
+
+    旧実装は `await request.body()` で本文全体をメモリへ読み込んでから
+    `save_uploaded_bytes()` の長さチェックに渡していた。上限超過のリクエストでも
+    全本文をバッファするため、認証済み端末（またはトークン漏洩時）から巨大な
+    POST を送るだけで bridge の RAM を枯渇させ、N1 通知・N2 キューを含む全 API を
+    巻き込んで落とせた（実測: 25MB 送信で 413 を返すまでに 25.0MB すべてを消費）。
+    Content-Length が上限を超える場合は 1 バイトも読まずに拒否し、chunked 等で
+    長さが分からない場合は上限を超えた時点で読むのを止める。
+    """
+    limit = MAX_UPLOAD_BYTES if max_bytes is None else int(max_bytes)
+    raw_length = (request.headers.get("content-length") or "").strip()
+    if raw_length.isdigit() and int(raw_length) > limit:
+        raise OverflowError(f"File exceeds {limit // (1024 * 1024) or 1}MB limit")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > limit:
+            raise OverflowError(f"File exceeds {limit // (1024 * 1024) or 1}MB limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def save_uploaded_bytes(
     data: bytes,
     filename: Optional[str] = None,

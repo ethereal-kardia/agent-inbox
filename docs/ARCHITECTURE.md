@@ -547,6 +547,19 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   `readonly`/`standard` が吸われる経路を塞ぐ）
 - 新規 pytest `test_created_run_snapshot_failure.py` 3件
 
+## アップロード本文が上限超過でも全体をバッファする（B182）
+
+`POST /api/v1/uploads` は `await request.body()` で本文全体をメモリへ読み込んでから
+`save_uploaded_bytes()` の 20MB チェックに渡していた。上限超過のリクエストでも全本文を
+バッファするため、認証済み端末（またはトークン漏洩時）から巨大 POST を送るだけで bridge の
+RAM を枯渇させ、N1 通知・N2 キューを含む全 API を落とせた
+（実測: 25MB 送信時に 413 を返すまでに 25.0MB すべて消費。Content-Length 有無とも同じ）。
+
+- `uploads.read_upload_body(request)` を追加: Content-Length が上限超過なら1バイトも読まずに拒否、
+  chunked など長さ不明の場合は `request.stream()` で読みながら上限超過時点で停止（413）
+- `test_upload_body_limit.py` 4件（Content-Length 事前拒否で消費0 / chunked は上限+1chunkで停止 /
+  小さい Content-Length 偽装でもストリーム側で拒否 / 実HTTPで 1024 bytes は200・1025 bytes は413）
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。
