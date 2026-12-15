@@ -427,6 +427,11 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   終了 run として記録する（`_recover_finished_created_run`）。一致しない・曖昧な時は従来どおり
   行を捨てるだけで通知しない（存在しない/別スレッドの thread_id を作らない）。`exit_code` は `null`。
   記録後にキュー(N2)も pump するので、初回プロンプト中に積んだ指示も流れる。
+  B178: 最新1行（`finished_runs`）への書き込みは SQL 側で `finished_at` が新しい時だけ
+  更新する（`ON CONFLICT ... WHERE excluded.finished_at >= finished_runs.finished_at`）。
+  reaper は `_last_runs` の確認後・ロック外で永続化するため、古い run の reaper が遅れて
+  書くと新しい run の行を後から上書きし、再起動後の `/threads/{id}/run` が古い
+  pid/exit_code を返していた（実測: 遅延注入で older run の上書きを確定再現）。
 - B94: 終了直後に同じスレッドへ次の run が載ると、先の run の完了が履歴から消えていた。
   reaper は終了後にロックを取ってから `_runs[thread.id]` を引き直していたが、`is_running()` は
   終了済み proc を `_active_procs` から即座に外すため、ロック前の後始末（log close・一時 query file の

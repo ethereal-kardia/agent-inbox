@@ -675,12 +675,25 @@ class StateStore:
         log_path: str | None,
         cwd: str | None,
     ) -> None:
-        """スレッドごとの直近終了 run を1行だけ保存する（新しい run で上書き）。"""
+        """スレッドごとの直近終了 run を1行だけ保存する（新しい run で上書き）。
+
+        B178: 「新しい run で上書き」は finished_at の単調増加で保証する。reaper は
+        `_last_runs` の確認後・ロック外でこの書き込みを行うため、古い run の reaper が
+        遅延すると新しい run の行を後から上書きしていた（実測: 再起動後の
+        `/threads/{id}/run` が古い run の pid/exit_code を返す）。SQL 側で
+        `excluded.finished_at >= finished_runs.finished_at` の時だけ更新する。
+        """
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO finished_runs "
+                "INSERT INTO finished_runs "
                 "(thread_id, agent, pid, started_at, finished_at, exit_code, log_path, cwd) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(thread_id) DO UPDATE SET "
+                "agent = excluded.agent, pid = excluded.pid, "
+                "started_at = excluded.started_at, finished_at = excluded.finished_at, "
+                "exit_code = excluded.exit_code, log_path = excluded.log_path, "
+                "cwd = excluded.cwd "
+                "WHERE excluded.finished_at >= finished_runs.finished_at",
                 (
                     thread_id,
                     agent,
