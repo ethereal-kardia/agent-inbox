@@ -122,8 +122,25 @@ def _record_signals(monkeypatch):
     return sent
 
 
+def _wait_until(predicate, timeout: float = 5.0, interval: float = 0.02) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return predicate()
+
+
 def test_next_run_cancel_before_old_reaper_clears_sends_sigterm(client, tmp_path, monkeypatch):
-    """前の run の中断中フラグが残っていても、新しい run の初回 cancel は SIGTERM。"""
+    """前の run の中断中フラグが残っていても、新しい run の初回 cancel は SIGTERM。
+
+    B は SIGTERM を無視する偽エージェントにする。TERM で即死する偽エージェントだと
+    送信直後に reaper が `_cancelling_pid` を消してしまい、
+    「フラグは B の pid で記録されている」の確認がテスト側のレースになる
+    （実測: このファイルを 30 往復で 1 回 KeyError。cancel 送信→旗設定の直後に
+    reaper が先に完了するため）。B を生き残らせれば旗の確認は決定的になり、
+    最後は escalation の SIGKILL で片付ける。
+    """
     monkeypatch.setenv("HERMES_BIN", str(_fake_agent(tmp_path, 30)))
     entered, release = _hold_reaper_before_lock(monkeypatch)
     sent = _record_signals(monkeypatch)
@@ -136,19 +153,29 @@ def test_next_run_cancel_before_old_reaper_clears_sends_sigterm(client, tmp_path
     assert TID in ReplyDispatcher._cancelling
     assert ReplyDispatcher._cancelling_pid[TID] == pid1
 
-    # 次の run B が dispatch される（実運用では /reply や /queue の pump）
+    # 次の run B が dispatch される（実運用では /reply や /queue の pump）。
+    # B は TERM を無視して生き残る（上の docstring 参照）。猶予は短くして後片付けする。
+    ignore_term = tmp_path / "fake-hermes-ignore-term.sh"
+    ignore_term.write_text("#!/usr/bin/env bash\ntrap '' TERM\nsleep 30\n", encoding="utf-8")
+    ignore_term.chmod(0o755)
+    monkeypatch.setenv("HERMES_BIN", str(ignore_term))
+    monkeypatch.setattr(ReplyDispatcher, "CANCEL_KILL_GRACE", 0.5)
     pid2 = ReplyDispatcher.dispatch(_thread(), "second")
     assert pid2 != pid1
     sent.clear()
 
     # B の最初の cancel は SIGTERM（graceful shutdown の機会を残す）
     assert ReplyDispatcher.cancel(_thread()) is True
-    release.set()
     assert sent and sent[0][1] == signal.SIGTERM, (
         "first cancel of the next run must be SIGTERM, got %r" % (sent,)
     )
-    # フラグは B の pid で記録されている
+    # フラグは B の pid で記録されている（B が生きているので reaper は消さない）
     assert ReplyDispatcher._cancelling_pid[TID] == pid2
+    release.set()
+    # B は猶予後の escalation で死ぬ。念のためテストの後始末を待つ。
+    assert _wait_until(lambda: not ReplyDispatcher.is_running(TID), timeout=5), (
+        "TERM-ignoring next run should be killed after CANCEL_KILL_GRACE"
+    )
 
 
 def test_second_cancel_of_same_run_still_escalates_to_sigkill(client, tmp_path, monkeypatch):
