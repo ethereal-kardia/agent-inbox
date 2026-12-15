@@ -80,6 +80,8 @@ def _parse_started_at(value, fallback: float) -> float:
 
     非数値・bool・NaN/Inf は観測時刻（fallback）へ倒す。壊れた1行の started_at で
     adopted run の終了記録（N1 通知）や起動時の adopt（N2 キュー復元）を止めない。
+    B209: datetime で表現できない範囲外（1e30 等）も fallback へ倒す
+    （`to_dict()` の `datetime.fromtimestamp()` が 500 になるため）。
     """
     if value is None or isinstance(value, bool):
         return fallback
@@ -89,6 +91,32 @@ def _parse_started_at(value, fallback: float) -> float:
         return fallback
     if result != result or result in (float("inf"), float("-inf")):
         return fallback
+    try:
+        datetime.fromtimestamp(result, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return fallback
+    return result
+
+
+def _parse_finished_at(value) -> Optional[float]:
+    """DB から読んだ finished_at を検証する（B209）。不正なら None。
+
+    finished_at は通知の差分APIの基準時刻なので、`started_at` のように現在時刻へ
+    フォールバックすると存在しない時刻の完了を通知してしまう。範囲外・非有限は
+    「読めない行」として None を返し、呼び出し側が行ごとスキップする。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    if result != result or result in (float("inf"), float("-inf")):
+        return None
+    try:
+        datetime.fromtimestamp(result, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
     return result
 
 
@@ -1833,14 +1861,20 @@ class RunRecord:
 
     @classmethod
     def restore(cls, row: dict) -> "RunRecord":
-        """sqlite の finished_runs 行から終了済み run を復元する（proc は持たない）。"""
-        finished_at = float(row["finished_at"])
-        started_at = row.get("started_at")
+        """sqlite の finished_runs 行から終了済み run を復元する（proc は持たない）。
+
+        B209: finished_at が非有限・範囲外なら例外にして行をスキップさせる。
+        started_at は壊れていても finished_at へフォールバックして返す。
+        """
+        finished_at = _parse_finished_at(row.get("finished_at"))
+        if finished_at is None:
+            raise ValueError(f"invalid finished_at: {row.get('finished_at')!r}")
+        started_at = _parse_started_at(row.get("started_at"), finished_at)
         record = cls(
             thread_id=row["thread_id"],
             agent=row.get("agent") or "",
             pid=int(row["pid"]) if row.get("pid") is not None else 0,
-            started_at=float(started_at) if started_at is not None else finished_at,
+            started_at=started_at,
             log_path=row.get("log_path") or "",
             cwd=row.get("cwd") or "",
             proc=None,
