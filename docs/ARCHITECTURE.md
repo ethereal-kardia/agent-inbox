@@ -434,6 +434,21 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   そのスレッドの最新 run のまま維持する（古い run で巻き戻さない）。pytest は
   `test_finished_run_record.py`（reaper のロック前処理で止めて window を確定再現）。
 
+## アプリの実行中ライブ追跡（返信ポーリング）（B174）
+
+`startReplyPolling` は返信後（または実行中スレッドを開いた時）に 2.5 秒間隔で `/run`・`/queue`・
+詳細を取り直し、実行カードとメッセージを更新する。ループの終了条件は「run もキューも無い
+（`shouldKeepPolling` が false）状態が続いた時」だが、安全上限 `REPLY_POLL_MAX_MINUTES`（60分）を
+`while (now < deadlineMillis)` だけで見ていたため、60分を超えて走る run は**まだ実行中でも**
+追跡を打ち切っていた（実測: 抽出した期限更新 `replyPollDeadlineAfterObservation` の新規 JUnit
+4件のうち3件が failure＝期限が据え置き）。打ち切り後は `/run`・詳細・使用量が更新されず、
+完了しても実行カードは `running=true` のまま経過時間だけ進み、メッセージも更新されない（N1/N2）。
+
+- 期限は「実行中またはキュー残を実測した」時に `now + REPLY_POLL_MAX_MINUTES` へ更新する
+  （`replyPollDeadlineAfterObservation`。`maxOf` で戻さない）。
+- 観測に失敗し続けて `continue` する間は期限が延びないので、無限ポーリングにはならない。
+- テスト: `android/app/src/test/java/com/agentinbox/app/data/ReplyPollDeadlineTest.kt`（4件）。
+
 ## 実行中 run の見え方（adopted も含む）（B78）
 
 `GET /api/v1/runs` と `GET /api/v1/threads/{id}/run` は、`_active_procs` / `_runs`（Popen を持つ run）

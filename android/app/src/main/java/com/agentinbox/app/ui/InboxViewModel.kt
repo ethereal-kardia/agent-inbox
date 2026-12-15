@@ -35,6 +35,7 @@ import com.agentinbox.app.data.ThreadQueueResponse
 import com.agentinbox.app.data.resolveReplyRoute
 import com.agentinbox.app.data.shouldQueueAfterReplyConflict
 import com.agentinbox.app.data.shouldKeepPolling
+import com.agentinbox.app.data.replyPollDeadlineAfterObservation
 import com.agentinbox.app.data.shouldResumeTrackingAfterCancel
 import com.agentinbox.app.data.ThreadStatsResponse
 import com.agentinbox.app.data.ThreadSummary
@@ -76,7 +77,7 @@ const val NEW_SESSION_THREAD_ID = "__new_session__"
 
 /** 返信後のライブ追跡: 何秒間隔で状態を取りに行くか。 */
 const val REPLY_POLL_INTERVAL_MS = 2500L
-/** 返信後のライブ追跡を打ち切るまでの上限（長時間ジョブを取りこぼさない範囲で）。 */
+/** 返信後のライブ追跡を打ち切るまでの上限（実行中/キュー残を実測している間は都度延長する）。 */
 const val REPLY_POLL_MAX_MINUTES = 60
 /** 実行ログのうち画面に出す末尾行数。 */
 const val RUN_TAIL_LINES = 8
@@ -1625,7 +1626,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         replyPollJob?.cancel()
         replyPollJob = viewModelScope.launch {
             // 実行ログ付きでライブ状態を取り、終わるまで諦めない（長時間ジョブ対策）
-            val deadlineMillis = System.currentTimeMillis() + REPLY_POLL_MAX_MINUTES * 60_000L
+            val pollBudgetMillis = REPLY_POLL_MAX_MINUTES * 60_000L
+            var deadlineMillis = System.currentTimeMillis() + pollBudgetMillis
             var idleStreak = 0
             while (System.currentTimeMillis() < deadlineMillis) {
                 delay(REPLY_POLL_INTERVAL_MS)
@@ -1685,6 +1687,14 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 // キューが残っていれば bridge が次を自動 dispatch するので監視を続ける
                 if (shouldKeepPolling(runningNow, queuedNow)) {
                     idleStreak = 0
+                    // 実行中/キュー残を実測している間は期限を更新し、上限超えの run も追い続ける
+                    deadlineMillis = replyPollDeadlineAfterObservation(
+                        nowMillis = System.currentTimeMillis(),
+                        deadlineMillis = deadlineMillis,
+                        maxMillis = pollBudgetMillis,
+                        running = runningNow,
+                        queuedCount = queuedNow
+                    )
                 } else {
                     idleStreak += 1
                     if (fetched.messages.size > initialMessageCount || idleStreak >= 3) {

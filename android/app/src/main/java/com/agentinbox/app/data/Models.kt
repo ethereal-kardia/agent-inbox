@@ -645,6 +645,28 @@ fun shouldKeepPolling(running: Boolean, queuedCount: Int): Boolean =
     running || queuedCount > 0
 
 /**
+ * 返信ポーリング（startReplyPolling）の期限を、直前の観測結果で更新する。
+ *
+ * ループは安全上限（REPLY_POLL_MAX_MINUTES）だけで抜けていたため、上限を超えて
+ * 走り続ける run は「まだ実行中」を実測していても60分で追跡を打ち切っていた。
+ * 打ち切られると /run・詳細・使用量の更新が止まり、完了しても画面は実行カードのまま
+ * 経過時間だけ進み続ける（N1/N2。放置運用では致命的）。
+ * 実行中かキュー残を実測している間は期限を now + 上限へ更新して次の観測を続ける。
+ * 観測できなくなったら期限は更新されず既定どおり抜ける（無限ポーリングを防ぐ）。
+ */
+fun replyPollDeadlineAfterObservation(
+    nowMillis: Long,
+    deadlineMillis: Long,
+    maxMillis: Long,
+    running: Boolean,
+    queuedCount: Int
+): Long = if (shouldKeepPolling(running, queuedCount)) {
+    maxOf(deadlineMillis, nowMillis + maxMillis)
+} else {
+    deadlineMillis
+}
+
+/**
  * cancel 成功後にライブ追跡を再開すべきか（N2）。
  *
  * bridge の `/cancel` は「いま走っている run」を止めるだけで、実行中キュー(N2)は
