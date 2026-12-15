@@ -1813,6 +1813,43 @@ def resolve_exec_flags(agent: str, policy: Optional[str]) -> Tuple[str, str, Lis
     return "yolo", "", []
 
 
+# B210: opencode の `--agent plan`（readonly / standard の降格先）は **edit を拒否するが
+# bash は拒否しない**。実測（opencode 1.19.6・2026-12-16）: `opencode run --agent plan` に
+# bash ツールで `touch /tmp/oc_plan_probe.txt` を実行させるとファイルが作られた
+# （plan の permission は `*` allow + edit deny のみで、bash は allow のまま）。
+# つまり readonly のつもりのスレッドでもシェル経由で何でも書き換え・削除できていた
+# （N3 fail-open）。CLI に deny 用フラグは無いが、`OPENCODE_CONFIG_CONTENT` で
+# permission を上書きできることは実測で確認済み（同じコマンドが bash を拒否した）。
+# yolo には渡さない（現行動作を変えない）。
+_OPENCODE_READONLY_PERMISSION = {"bash": "deny", "edit": "deny"}
+
+
+def opencode_policy_env(effective_policy: str) -> Optional[dict]:
+    """opencode の非 yolo 実行に渡す環境（permission で bash/edit を deny する）。
+
+    既存の OPENCODE_CONFIG_CONTENT がある場合は JSON を保ったまま permission だけ
+    マージする（provider/model 設定を消さない）。解釈できない値は捨てて ours を書く。
+    """
+    if effective_policy == "yolo":
+        return None
+    env = dict(os.environ)
+    config: dict = {}
+    raw = env.get("OPENCODE_CONFIG_CONTENT")
+    if raw:
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                config = loaded
+        except Exception:
+            config = {}
+    perm = config.get("permission")
+    perm = dict(perm) if isinstance(perm, dict) else {}
+    perm.update(_OPENCODE_READONLY_PERMISSION)
+    config["permission"] = perm
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config, ensure_ascii=False)
+    return env
+
+
 class RunRecord:
     """1回のディスパッチ（エージェント実行）の実行情報。"""
 
@@ -3188,6 +3225,11 @@ class ReplyDispatcher:
                 cmd.append(f"--print={text}")
             else:
                 cmd.extend(policy_flags)
+            # B210: opencode は非 yolo の時だけ permission で bash/edit を deny する
+            popen_env = (
+                opencode_policy_env(effective_policy)
+                if thread.agent == "opencode" else None
+            )
 
             log_fp = open(log_path, "a", encoding="utf-8")
             log_fp.write(
@@ -3204,6 +3246,7 @@ class ReplyDispatcher:
                 stdout=log_fp,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
+                env=popen_env,
             )
         except Exception:
             _cleanup_pre_spawn()
@@ -4017,6 +4060,10 @@ class ReplyDispatcher:
             # hermes/opencode はここで policy フラグを足す（agy は --print の前に追加済み）
             if agent != "agy":
                 cmd.extend(policy_flags)
+            # B210: opencode は非 yolo の時だけ permission で bash/edit を deny する
+            popen_env = (
+                opencode_policy_env(effective_policy) if agent == "opencode" else None
+            )
 
             log_fp = open(log_path, "a", encoding="utf-8")
             log_fp.write(
@@ -4034,6 +4081,7 @@ class ReplyDispatcher:
                 stdout=log_fp,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
+                env=popen_env,
             )
         except Exception:
             _cleanup_pre_spawn()
