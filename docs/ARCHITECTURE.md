@@ -335,6 +335,10 @@ readonly の `-t` には **`vision` を入れてはいけない**（B122）。he
   （`_pending_bindings_exist()`: pending exec_policy（B83）または未対応付けの作成 run（B90））。
   高速経路は一覧を列挙しないので、紐付けの副作用も従来どおり全列挙経路でだけ起きる。
 - hidden なセッション・存在しないIDは従来どおり 404（単票の WHERE に `COALESCE(hidden,0)=0`）。
+- **B172**: agy も同様に単票化した（`AgyAdapter.get_thread(conversation_id)`、一覧と同じ SELECT・
+  同じ `_thread_from_row` 変換）。以前は `get_threads()` の1204会話分モデル構築を毎回やり直し、
+  DB版が変わった直後は実DBコピー実測 cold median **8.9ms** / max 50.5ms だったのが
+  cold median **0.40ms**（22倍。warm はどちらも 0.17〜0.3ms）。子会話・不明IDは一覧と同じく None。
 - `GET /threads` / `/stats` / `/labels` は全件集計が本質なので対象外（従来どおり約100ms）。
 
 ## 一覧の LIMIT 押し込み（B125）

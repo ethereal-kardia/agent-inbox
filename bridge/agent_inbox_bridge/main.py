@@ -822,6 +822,14 @@ def _find_thread(thread_id: str) -> Optional[ThreadSummary]:
             return fast
         threads = HermesAdapter.get_threads()
     elif thread_id.startswith("agy:"):
+        conversation_id = thread_id.split(":", 1)[1]
+        # B172: agy も単票（主キー）で読む。従来は一覧（1204件のモデル構築、実DB
+        # コピー実測 cold median 8.9ms / max 50.5ms）を毎回回していて、詳細・
+        # メッセージ・キュー・コンテキスト・state PATCH・reply・cancel・rewind が
+        # すべてそのコストを払っていた。
+        fast = AgyAdapter.get_thread(conversation_id)
+        if not _pending_bindings_exist():
+            return fast
         threads = AgyAdapter.get_threads()
     elif thread_id.startswith("opencode:"):
         session_id = thread_id.split(":", 1)[1]

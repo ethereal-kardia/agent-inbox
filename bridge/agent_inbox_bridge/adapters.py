@@ -1016,6 +1016,82 @@ class AgyAdapter:
         return AgyAdapter._get_threads_uncached(db_path, limit, ids)
 
     @staticmethod
+    def _thread_from_row(row) -> ThreadSummary:
+        """1行（conversation_summaries）を ThreadSummary に変換する（一覧/単票で共用）。"""
+        cid = str(row["conversation_id"])
+        preview = row["preview"] or ""
+        title = row["title"] or _clean_line(preview, 60) or f"agy {cid[:8]}"
+        snippet = _clean_line(preview, 120)
+        raw_status = (row["status"] or "").upper()
+        if "ERROR" in raw_status:
+            mapped_status = "error"
+        elif raw_status == "CASCADE_RUN_STATUS_RUNNING" or row["not_fully_idle"] == 1:
+            mapped_status = "running"
+        else:
+            mapped_status = "idle"
+
+        workspace = ""
+        raw_ws = row["workspace_uris"] or ""
+        if raw_ws:
+            try:
+                parsed = json.loads(raw_ws)
+                if isinstance(parsed, list) and parsed:
+                    first = parsed[0]
+                    uri = first.get("uri", "") if isinstance(first, dict) else str(first)
+                    workspace = uri.replace("file://", "")
+            except Exception:
+                workspace = raw_ws
+
+        return ThreadSummary(
+            id=f"agy:{cid}",
+            agent="agy",
+            external_id=cid,
+            title=title,
+            snippet=snippet,
+            status=mapped_status,
+            workspace=workspace,
+            updated_at=to_iso_utc(row["last_modified_time"]),
+            unread=False,
+            starred=False,
+            archived=False,
+            labels=[],
+            message_count=int(row["step_count"] or 0),
+        )
+
+    @staticmethod
+    def get_thread(conversation_id: str) -> Optional[ThreadSummary]:
+        """単票を conversation_id 検索で引く（B172）。
+
+        一覧（`get_threads()`）は 1204 件の JSON パース・モデル構築をやり直すため、
+        DB 版が変わると実DBコピー実測で cold median 8.9ms / max 50.5ms かかる。
+        単票は同じ SELECT・同じ変換のまま 1 行だけ引く（一覧と同じ可視性:
+        子会話・存在しない ID は None）。
+        """
+        db_path = AgyAdapter._summaries_db_path()
+        if not os.path.exists(db_path):
+            return None
+        cid = str(conversation_id)
+
+        def _build():
+            rows = _cached_rows(
+                ("agy:thread", cid),
+                db_path,
+                """
+                SELECT conversation_id, title, preview, step_count,
+                       last_modified_time, status, not_fully_idle, workspace_uris
+                FROM conversation_summaries
+                WHERE COALESCE(parent_conversation_id, '') = ''
+                  AND conversation_id = ?
+                LIMIT 1
+                """,
+                (cid,),
+            )
+            return ([AgyAdapter._thread_from_row(rows[0])] if rows else [], None)
+
+        found = _cached_thread_summaries(("agy:thread", cid), db_path, _build)
+        return found[0] if found else None
+
+    @staticmethod
     def _get_threads_uncached(
         db_path: str, limit: Optional[int], ids: Optional[List[str]]
     ) -> List[ThreadSummary]:
@@ -1050,50 +1126,7 @@ class AgyAdapter:
         finally:
             conn.close()
 
-        threads: List[ThreadSummary] = []
-        for row in rows:
-            cid = str(row["conversation_id"])
-            preview = row["preview"] or ""
-            title = row["title"] or _clean_line(preview, 60) or f"agy {cid[:8]}"
-            snippet = _clean_line(preview, 120)
-            raw_status = (row["status"] or "").upper()
-            if "ERROR" in raw_status:
-                mapped_status = "error"
-            elif raw_status == "CASCADE_RUN_STATUS_RUNNING" or row["not_fully_idle"] == 1:
-                mapped_status = "running"
-            else:
-                mapped_status = "idle"
-
-            workspace = ""
-            raw_ws = row["workspace_uris"] or ""
-            if raw_ws:
-                try:
-                    parsed = json.loads(raw_ws)
-                    if isinstance(parsed, list) and parsed:
-                        first = parsed[0]
-                        uri = first.get("uri", "") if isinstance(first, dict) else str(first)
-                        workspace = uri.replace("file://", "")
-                except Exception:
-                    workspace = raw_ws
-
-            threads.append(
-                ThreadSummary(
-                    id=f"agy:{cid}",
-                    agent="agy",
-                    external_id=cid,
-                    title=title,
-                    snippet=snippet,
-                    status=mapped_status,
-                    workspace=workspace,
-                    updated_at=to_iso_utc(row["last_modified_time"]),
-                    unread=False,
-                    starred=False,
-                    archived=False,
-                    labels=[],
-                    message_count=int(row["step_count"] or 0),
-                )
-            )
-        return threads
+        return [AgyAdapter._thread_from_row(row) for row in rows]
     @staticmethod
     def count_threads() -> int:
         """会話一覧の件数だけを数える（`get_threads()` と同じ WHERE・同じ行数）。
