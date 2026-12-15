@@ -154,3 +154,45 @@ def test_helper_requires_agent_match_not_just_any_agent_name(tmp_path):
         assert ReplyDispatcher._looks_like_agent_process(proc.pid, "agy", SID) is False
     finally:
         _kill(proc)
+
+
+# ---- B205: 同じバイナリの保守サブコマンドを run と誤認しない -------------------
+
+
+def test_direct_maintenance_subcommand_survives_pgrep_fallback(tmp_path):
+    """直接起動した `opencode session delete <sid>` は cancel で殺されない（B205）。
+
+    B75 は basename と ID 包含だけを見たため、この argv を run と誤認して SIGTERM し、
+    adopted として偽の完了 run まで記録していた（実測: exit_code=-15 / cancelled=true）。
+    """
+    import subprocess
+
+    fake_opencode = _fake_cli(tmp_path, "opencode")
+    bystander = subprocess.Popen([fake_opencode, "session", "delete", SID])
+    real = subprocess.Popen([fake_opencode, "run", "--session", SID])
+    try:
+        time.sleep(0.3)
+        assert ReplyDispatcher.cancel(_thread("opencode")) is True
+        assert _wait_dead(real) is True
+        time.sleep(0.3)
+        assert bystander.poll() is None, "opencode maintenance subcommand was killed"
+    finally:
+        _kill(bystander, real)
+
+
+@pytest.mark.parametrize(
+    "agent,argv,expected",
+    [
+        ("opencode", ["opencode", "run", "--session", SID], True),
+        ("opencode", ["opencode", "session", "delete", SID], False),
+        ("hermes", ["hermes", "chat", "--resume", SID], True),
+        ("hermes", ["hermes", "sessions", "show", SID], False),
+        ("agy", ["agy", "--conversation", SID], True),
+        ("agy", ["agy", "--print=hi", SID], True),
+        ("agy", ["agy", "sessions", SID], False),
+        ("unknown", ["unknown", "chat", SID], False),
+    ],
+)
+def test_run_shape_gate(agent, argv, expected):
+    """run の起動形（サブコマンド/フラグ）まで一致する argv だけを agent の run と見なす。"""
+    assert ReplyDispatcher._cmdline_matches_agent(argv, agent, SID) is expected

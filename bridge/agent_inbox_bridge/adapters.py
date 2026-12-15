@@ -2930,6 +2930,27 @@ class ReplyDispatcher:
         return args or None
 
     @classmethod
+    def _cmdline_has_run_shape(cls, args: List[str], agent: str) -> bool:
+        """argv が「その agent の run を起動する形」かを判定する（B205・純関数）。
+
+        B75 は agent バイナリ名と external_id の包含だけを見たため、同じバイナリの
+        保守サブコマンド（例: `opencode session delete <id>`）も「実行中の run」に
+        見えた。cancel の pgrep フォールバックがそれを SIGTERM し、adopted として
+        追跡して偽の完了 run（N1 通知・中断扱い）まで記録していた（実測: 直接起動した
+        `opencode session delete <sid>` が exit_code=-15 / cancel()=true）。
+        dispatch()/作成 run が実際に起動する形だけを許可し、未知の agent は拒否する
+        （fail closed: 取りこぼしより誤殺を避ける）。
+        """
+        tail = args[1:]
+        if agent == "hermes":
+            return "chat" in tail
+        if agent == "opencode":
+            return "run" in tail
+        if agent == "agy":
+            return any(a == "--conversation" or a.startswith("--print") for a in tail)
+        return False
+
+    @classmethod
     def _cmdline_matches_agent(cls, args: List[str], agent: str, external_id: str) -> bool:
         """argv が「external_id を持つ agent の実行」に見えるか判定する（純関数）。
 
@@ -2937,10 +2958,13 @@ class ReplyDispatcher:
         argv のどれかの basename が agent バイナリ名（`hermes` / `hermes-inbox-shim` /
         `agy` / `opencode` 等）であることを要求し、取りこぼしより誤殺を避ける。
         external_id が空の時は ID 一致を要求しない（バイナリ名だけで判定）。
+        B205: さらに run の起動形（サブコマンド/フラグ）まで要求する。
         """
         if not args:
             return False
         if external_id and external_id not in " ".join(args):
+            return False
+        if not cls._cmdline_has_run_shape(args, agent):
             return False
         names = cls._agent_binary_names(agent)
         for arg in args:
