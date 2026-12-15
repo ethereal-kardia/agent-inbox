@@ -3367,6 +3367,14 @@ class ReplyDispatcher:
             return cls._created_pid_thread.get(pid)
 
     @classmethod
+    def created_run_pid_alive(cls, pid: int) -> bool:
+        """作成 run の pid がまだ生きているか（追跡が失われた後の保留判定用）。"""
+        try:
+            return _pid_alive(int(pid))
+        except Exception:
+            return True
+
+    @classmethod
     def created_run_tracked(cls, pid: int) -> bool:
         """作成 run をまだ追跡しているか（対応付け待ちの一覧に居るか）。"""
         with cls._lock:

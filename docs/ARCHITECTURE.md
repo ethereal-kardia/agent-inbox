@@ -114,6 +114,13 @@ flowchart TB
     （`ReplyDispatcher.abort_created_run`）。既定 `yolo` は pending を書かないので従来どおり 202。
   - 束縛時（`_bind_pending_exec_policies`）の `update_thread_state` 失敗は一覧ごと 500 にせず、
     pending を消費せず残して次の一覧取得で再試行する。
+- **B164**: bridge 再起動で作成 run のメモリ追跡（`_created_runs` / `_created_pid_thread`）が
+  失われた後も、pending の `run_pid` は残る。従来はこの pid を解決できずヒューリスティックへ
+  落ち、作成失敗後に現れた無関係な新規スレッド（既定 `yolo`）が `readonly`/`standard` を
+  吸い取っていた（実測: 追跡を消して別スレッドを追加→一覧取得でそのスレッドが `readonly`）。
+  現在は pending に作成プロンプトを保存し、追跡が無い場合は初回ユーザーメッセージが
+  完全一致するスレッドだけに束縛する。一致が無く作成 run の pid も死んでいれば失敗作成と
+  みなして pending を破棄する（pid が生存中はセッション出現を待って保留）。
 - 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットするが、
   キュー・再起動復元の dispatch は実行直前に `thread_states` の現在値を読み直す
   （積んだ後に `readonly` へ変更したのに古い `yolo` で走る穴を塞ぐ。`RunQueue._current_thread`、2026-12-13 修正）。

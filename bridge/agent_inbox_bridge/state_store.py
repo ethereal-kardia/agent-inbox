@@ -914,6 +914,7 @@ class StateStore:
         policy: str,
         known_thread_ids: list | None = None,
         run_pid: int | None = None,
+        prompt: str | None = None,
     ) -> None:
         """作成時の exec_policy を保留リストに積む。
 
@@ -922,6 +923,8 @@ class StateStore:
         一覧を引いても、無関係な既存スレッドへポリシーを誤って紐付けない。
         B93: `run_pid` は作成 run の pid。対応付いたスレッドが分かった時点で
         そのスレッドへ直接適用する（ヒューリスティックで別スレッドへ漏らさない）。
+        B164: `prompt` は作成プロンプト。bridge 再起動で run_pid の追跡が失われた後も、
+        初回ユーザーメッセージが完全一致する元スレッドだけに束縛できるようにする。
         """
         item = {
             "agent": agent,
@@ -933,6 +936,8 @@ class StateStore:
             item["known_thread_ids"] = list(known_thread_ids)
         if run_pid is not None:
             item["run_pid"] = int(run_pid)
+        if prompt is not None and prompt.strip():
+            item["prompt"] = prompt.strip()
         # 読み→追加→書きを1トランザクションで行う。別接続での read-modify-write は
         # 並行 add / bind の書き込みを失う（実測: 並行 add 24件で23件消失）。
         self._mutate_pending_exec_policies(lambda items: [*items, item])

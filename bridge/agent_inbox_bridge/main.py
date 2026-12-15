@@ -462,6 +462,16 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
                     continue
             except Exception:
                 pass
+        # B164: bridge 再起動で作成 run のメモリ追跡が失われた（pid 不明）場合、
+        # 従来のヒューリスティックは無関係な新規スレッドへポリシーを漏らしていた
+        # （実測: 失敗作成→再起動→別スレッドが readonly）。プロンプト完全一致で
+        # 元スレッドだけを特定し、一致が無ければ破棄する（生存中は再照合を待つ）。
+        lost_after_restart = False
+        if run_pid is not None:
+            try:
+                lost_after_restart = not ReplyDispatcher.created_run_tracked(run_pid)
+            except Exception:
+                lost_after_restart = False
         target_ws = os.path.expanduser(str(item.get("workspace") or "")).rstrip("/")
         created_at = float(item.get("created_at") or 0)
         # B92: 作成要求の時点で既に存在した（直近に動きのあった）スレッドは候補から外す。
@@ -489,6 +499,39 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
             and (not target_ws or (t.workspace or "").rstrip("/") == target_ws)
             and parse_epoch(t.updated_at) >= since
         ]
+        if lost_after_restart and run_pid is not None:
+            prompt = item.get("prompt")
+            if isinstance(prompt, str) and prompt.strip():
+                want_prompt = prompt.strip()
+                exact = []
+                for t in candidates:
+                    try:
+                        first_text = ReplyDispatcher._first_user_text(agent, t)
+                    except Exception:
+                        first_text = None
+                    if first_text == want_prompt:
+                        exact.append(t)
+                if len(exact) > 1:
+                    # 同名プロンプトが複数: 誤束縛しない（次回に持ち越す）
+                    continue
+                if len(exact) == 1:
+                    candidates = exact
+                else:
+                    candidates = []
+            else:
+                # プロンプト未保存の旧レコード: 照合できないので束縛しない
+                candidates = []
+            if not candidates:
+                try:
+                    still_alive = ReplyDispatcher.created_run_pid_alive(int(run_pid))
+                except Exception:
+                    still_alive = True
+                if still_alive:
+                    # 作成 run がまだ生きている: セッションが現れるのを待つ
+                    continue
+                # 追跡が失われ、プロンプト一致スレッドも無い＝作成失敗として破棄
+                consumed.append(item)
+                continue
         if not candidates:
             # まだ新規スレッドが一覧に現れていない: この項目は保留のまま残す
             continue
@@ -1898,7 +1941,12 @@ def create_thread(
             known_recent = None
         try:
             get_state_store().add_pending_exec_policy(
-                req.agent, req.workspace or "", req.exec_policy, known_recent, run_pid=pid
+                req.agent,
+                req.workspace or "",
+                req.exec_policy,
+                known_recent,
+                run_pid=pid,
+                prompt=prompt,
             )
         except Exception as e:
             # B162: pending を保存できないまま走らせると、指定した readonly/standard が
