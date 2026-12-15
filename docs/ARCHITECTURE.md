@@ -170,6 +170,13 @@ flowchart TB
 例外は `POST /queue` の `status="queued"` で、まだ dispatch 前なので実効値は `null`、要求値だけを返す。
 未知 agent は `yolo`（追加フラグなし）。
 
+B191: 保存済みの `exec_policy` が解釈できない値（タイポ例 `read_only`・破損行・別バージョンが
+書いた未知のポリシー名）は fail-closed で **`readonly`** として扱う（`state_store._normalize_exec_policy`）。
+以前は未知値を既定の `yolo` に丸めていたため、API は `exec_policy=yolo` を返し dispatch の argv も
+`--yolo` / `--dangerously-skip-permissions` / `--auto` になっていた（実測: 状態行に `read_only` を入れると
+detail/list とも `yolo`、`resolve_exec_flags("hermes","read_only")` → `('yolo','',['--yolo'])`）。
+未指定（NULL / 空文字）は従来どおり `yolo`。API のリクエスト値は従来どおり Literal で 422（未変更）。
+
 readonly の `-t` には **`vision` を入れてはいけない**（B122）。hermes は起動時に「要求したツールセットが
 そのモデル/サーフェスで使えるか」を検証し、1つでも不可なら
 `invalid_params (toolsets: not available on this surface: vision_analyze)` で **run ごと起動失敗**する

@@ -102,6 +102,49 @@ def test_exec_policy_backup_export_and_import(client):
     assert _state_rows()["hermes:h1"] == "standard"
 
 
+def _set_state_policy(thread_id: str, value) -> None:
+    db_path = os.environ["AGENT_INBOX_STATE_DB"]
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO thread_states (thread_id, updated_at, exec_policy) "
+            "VALUES (?, ?, ?)",
+            (thread_id, time.time(), value),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_unknown_stored_exec_policy_fails_closed_to_readonly(client):
+    """解釈できない保存値（タイポ・破損行・別バージョンの未知ポリシー）は yolo ではなく readonly。"""
+    headers = _get_auth_headers(client)
+    for bad in ("read_only", "sandbox", 1):
+        _set_state_policy("hermes:h1", bad)
+
+        detail = client.get("/api/v1/threads/hermes:h1", headers=headers)
+        assert detail.status_code == 200
+        assert detail.json()["exec_policy"] == "readonly", bad
+
+        listed = client.get("/api/v1/threads?agent=hermes", headers=headers)
+        assert listed.status_code == 200
+        policies = {item["id"]: item["exec_policy"] for item in listed.json()["items"]}
+        assert policies["hermes:h1"] == "readonly", bad
+
+        export = client.get("/api/v1/backup/export", headers=headers).json()
+        assert export["thread_states"]["hermes:h1"]["exec_policy"] == "readonly", bad
+
+
+def test_null_or_blank_exec_policy_remains_yolo(client):
+    """未指定（NULL / 空文字）は従来どおり既定の yolo（既存挙動を壊さない）。"""
+    headers = _get_auth_headers(client)
+    for blank in (None, "", "   "):
+        _set_state_policy("hermes:h1", blank)
+        detail = client.get("/api/v1/threads/hermes:h1", headers=headers)
+        assert detail.status_code == 200
+        assert detail.json()["exec_policy"] == "yolo", blank
+
+
 def test_create_thread_exec_policy_binds_new_thread(client, tmp_path, monkeypatch):
     headers = _get_auth_headers(client)
     fake_bin = tmp_path / "fake_hermes.sh"

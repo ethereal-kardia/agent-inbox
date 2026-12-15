@@ -124,6 +124,38 @@ def test_dispatch_argv_follows_policy(tmp_path, monkeypatch, agent, policy, expe
     assert f"policy={effective}" in log_text
 
 
+def test_unknown_stored_policy_dispatch_fails_closed(client, tmp_path, monkeypatch):
+    """DB の状態行に解釈できない exec_policy が入っていても、dispatch は readonly の argv で走る。"""
+    import sqlite3
+
+    headers = _get_auth_headers(client)
+    db_path = os.environ["AGENT_INBOX_STATE_DB"]
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT OR REPLACE INTO thread_states (thread_id, updated_at, exec_policy) "
+        "VALUES ('hermes:h1', ?, 'read_only')",
+        (time.time(),),
+    )
+    conn.commit()
+    conn.close()
+
+    argv_file = str(tmp_path / "argv.txt")
+    monkeypatch.setenv("ARGV_OUT", argv_file)
+    monkeypatch.setenv("HERMES_BIN", _fake_bin(tmp_path, "hermes", argv_file))
+    monkeypatch.setenv("OPENCODE_BIN", "")
+    monkeypatch.setenv("AGENT_INBOX_REPLY_LOG_DIR", str(tmp_path / "logs"))
+
+    reply = client.post("/api/v1/threads/hermes:h1/reply", headers=headers, json={"message": "check"})
+    assert reply.status_code == 202
+    body = reply.json()
+    assert body["exec_policy"] == "readonly"
+    assert body["requested_exec_policy"] == "readonly"
+
+    argv = _wait_argv(argv_file)
+    assert "-t" in argv
+    assert "--yolo" not in argv
+
+
 def test_reply_api_reports_downgrade(client, tmp_path, monkeypatch):
     """PATCH した exec_policy が reply の実 argv と 202 レスポンスに反映される。"""
     headers = _get_auth_headers(client)

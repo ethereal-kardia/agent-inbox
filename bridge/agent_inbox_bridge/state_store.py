@@ -79,11 +79,24 @@ def clear_auth_cache() -> None:
 
 
 def _normalize_exec_policy(value) -> str:
+    """保存済みの exec_policy 値を正規化する。
+
+    未指定（None / 空文字）は既定どおり yolo（既存挙動を壊さない）。
+    未知の値（タイポ・破損行・別バージョンが書いた未知のポリシー名）は
+    fail-closed で readonly に倒す: yolo に丸めると、意図しない全権限実行に化ける
+    （実測: 状態行に `read_only` を入れると API は `yolo` を返し dispatch argv が
+    `--yolo` になっていた）。
+    """
+    if value is None:
+        return DEFAULT_EXEC_POLICY
     if isinstance(value, str):
         cleaned = value.strip().lower()
+        if not cleaned:
+            return DEFAULT_EXEC_POLICY
         if cleaned in EXEC_POLICIES:
             return cleaned
-    return DEFAULT_EXEC_POLICY
+    # 解釈できない値は最小権限（readonly）へ
+    return "readonly"
 
 def default_state_db_path() -> str:
     env_path = os.environ.get("AGENT_INBOX_STATE_DB")
