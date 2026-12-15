@@ -444,7 +444,11 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
                 if current is None or normalize_exec_policy(current) == DEFAULT_EXEC_POLICY:
                     # 既定（または行なし）なら適用。ユーザーが明示的に別ポリシーを選んで
                     # いれば上書きせず、この pending は役目を終える。
-                    store.update_thread_state(bound_thread, ThreadStatePatch(exec_policy=policy))
+                    # B162: 保存に失敗したら一覧ごと 500 にせず、pending を残して次回再試行する。
+                    try:
+                        store.update_thread_state(bound_thread, ThreadStatePatch(exec_policy=policy))
+                    except Exception:
+                        continue
                     bound[bound_thread] = policy
                 consumed.append(item)
                 continue
@@ -488,7 +492,11 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
             # まだ新規スレッドが一覧に現れていない: この項目は保留のまま残す
             continue
         target = max(candidates, key=lambda t: parse_epoch(t.updated_at))
-        store.update_thread_state(target.id, ThreadStatePatch(exec_policy=policy))
+        try:
+            store.update_thread_state(target.id, ThreadStatePatch(exec_policy=policy))
+        except Exception:
+            # B162: 保存できない間は消費せず保留のまま（次回の一覧取得で再試行）
+            continue
         bound[target.id] = policy
         consumed.append(item)
     if consumed:
@@ -1880,9 +1888,17 @@ def create_thread(
             known_recent = ReplyDispatcher.created_run_known_recent_ids(pid)
         except Exception:
             known_recent = None
-        get_state_store().add_pending_exec_policy(
-            req.agent, req.workspace or "", req.exec_policy, known_recent, run_pid=pid
-        )
+        try:
+            get_state_store().add_pending_exec_policy(
+                req.agent, req.workspace or "", req.exec_policy, known_recent, run_pid=pid
+            )
+        except Exception as e:
+            # B162: pending を保存できないまま走らせると、指定した readonly/standard が
+            # 抜け落ちて既定 yolo のスレッドが残る（fail-open）。run を止めて 503。
+            ReplyDispatcher.abort_created_run(pid)
+            raise HTTPException(
+                status_code=503, detail=f"Failed to persist exec policy: {e}"
+            )
     policy_info = ReplyDispatcher.last_create_policy_info(pid)
     return ThreadCreateResponse(
         agent=req.agent,

@@ -2070,6 +2070,27 @@ class ReplyDispatcher:
             pass
 
     @classmethod
+    def abort_created_run(cls, pid: int) -> None:
+        """B162: 作成直後の run を止めて追跡・仮行から下ろす。
+
+        作成後の exec_policy 永続化に失敗した時に呼ぶ。走らせたままにすると
+        pending が無いので、ユーザーが指定した readonly/standard が消えて
+        既定 yolo のスレッドが残る（fail-open）。
+        """
+        pid = int(pid)
+        with cls._lock:
+            cls._created_runs.pop(pid, None)
+            cls._create_policy_info.pop(pid, None)
+        cls._drop_created_row(pid)
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except Exception:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+
+    @classmethod
     def _drop_created_row(cls, pid: int) -> None:
         """作成 run の仮行（`created:<pid>`）を消す。本行へ移行した時に呼ぶ。"""
         if cls._store is None:

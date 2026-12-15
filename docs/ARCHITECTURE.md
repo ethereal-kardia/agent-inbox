@@ -105,6 +105,15 @@ flowchart TB
     修正後は新規スレッドに `readonly` / 返信 argv は `-t …` で `--yolo` 0件）。
     候補の時刻条件も「要求時刻-2秒」に締め、`known_thread_ids` の無い旧レコードだけ
     従来の5分猶予で判定する（後方互換）。
+- **B162**: 作成時の `exec_policy` 保存（`add_pending_exec_policy`）や束縛時の
+  `thread_states` 書き込みが失敗した時の扱いを fail-closed にした。
+  - `POST /api/v1/threads` で pending を保存できないと、CLI は spawn 済みのまま未処理の 500 になり、
+    pending が無いのでそのスレッドは既定 `yolo` として全権限で返信できた（実測: sqlite
+    `OperationalError` を注入すると例外が `create_thread` からそのまま送出。TestClient で再現）。
+    現在は spawn した run を SIGKILL し追跡・仮行を片付けて 503
+    （`ReplyDispatcher.abort_created_run`）。既定 `yolo` は pending を書かないので従来どおり 202。
+  - 束縛時（`_bind_pending_exec_policies`）の `update_thread_state` 失敗は一覧ごと 500 にせず、
+    pending を消費せず残して次の一覧取得で再試行する。
 - 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットするが、
   キュー・再起動復元の dispatch は実行直前に `thread_states` の現在値を読み直す
   （積んだ後に `readonly` へ変更したのに古い `yolo` で走る穴を塞ぐ。`RunQueue._current_thread`、2026-12-13 修正）。
