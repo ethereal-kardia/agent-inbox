@@ -423,11 +423,23 @@ def _effective_search_meta(thread: ThreadSummary, state: Optional[dict]) -> str:
     )
 
 
+def _pending_policy_expired(item: dict, now: float) -> bool:
+    """pending exec_policy が TTL(900s) を過ぎているか（created_at 不正も期限切れ扱い）。"""
+    created = item.get("created_at")
+    if not isinstance(created, (int, float)) or isinstance(created, bool):
+        return True
+    return (now - float(created)) > StateStore.PENDING_EXEC_POLICY_TTL
+
+
 def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
     """作成時に指定された exec_policy を、出現した新規スレッドへ一度だけ紐付ける。"""
-    pending = store.list_pending_exec_policies()
+    # B192: TTL(900s) を過ぎた pending も読む。作成 run が生きている間（長い初回プロンプト）は
+    # 15分を超えても pid→スレッドの正確な対応付けで束縛する必要がある（従来は TTL で項目が
+    # 消え、新規スレッドが既定 yolo のまま確定＝N3 fail-open だった）。
+    pending = store.list_pending_exec_policies(include_expired=True)
     if not pending:
         return
+    now = time.time()
     known = store.get_all_thread_states()
     bound: dict[str, str] = {}
     consumed: list[dict] = []
@@ -571,6 +583,21 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
                 continue
         if not candidates:
             # まだ新規スレッドが一覧に現れていない: この項目は保留のまま残す
+            continue
+        if _pending_policy_expired(item, now) and not lost_after_restart:
+            # B192: TTL 超過の pending は「正確な対応付け」（run_pid→スレッド / 再起動後の
+            # プロンプト完全一致）でしか使わない。委細なヒューリスティックで使うと無関係な
+            # 新規スレッドへ漏れるため、生きている作成 run のスレッド出現待ちなら保留し、
+            # そうでなければ破棄する。
+            alive = False
+            if run_pid is not None:
+                try:
+                    alive = ReplyDispatcher.created_run_pid_alive(run_pid)
+                except Exception:
+                    alive = False
+            if alive:
+                continue
+            consumed.append(item)
             continue
         target = max(candidates, key=lambda t: parse_epoch(t.updated_at))
         try:
@@ -818,7 +845,8 @@ def _pending_bindings_exist() -> bool:
     判定できない時は True（安全側＝従来動作）を返す。
     """
     try:
-        if get_state_store().list_pending_exec_policies():
+        # B192: 期限切れでも作成 run が生きている pending は未解決なので一覧側で処理する。
+        if get_state_store().list_pending_exec_policies(include_expired=True):
             return True
     except Exception:
         return True

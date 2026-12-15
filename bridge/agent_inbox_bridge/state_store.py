@@ -565,6 +565,10 @@ class StateStore:
 
     PENDING_EXEC_POLICIES_KEY = "pending_exec_policies_json"
     PENDING_EXEC_POLICY_TTL = 900.0
+    # B192: 作成 run が生きている間は pending を TTL で消さない（長い初回プロンプトの間に
+    # 一覧取得が来なくても exec_policy が yolo に落ちないため）。追跡が失われた古い項目が
+    # 残り続けないよう絶対上限だけ設ける。
+    PENDING_EXEC_POLICY_MAX_AGE = 6 * 3600.0
 
     def add_run_queue_item(
         self,
@@ -871,11 +875,12 @@ class StateStore:
         return [i for i in data if isinstance(i, dict)]
 
     @classmethod
-    def _pending_item_fresh(cls, item: dict, now: float) -> bool:
+    def _pending_item_fresh(cls, item: dict, now: float, ttl: float | None = None) -> bool:
         created = item.get("created_at")
         if not isinstance(created, (int, float)) or isinstance(created, bool):
             return False
-        return (now - float(created)) <= cls.PENDING_EXEC_POLICY_TTL
+        limit = cls.PENDING_EXEC_POLICY_TTL if ttl is None else ttl
+        return (now - float(created)) <= limit
 
     def _mutate_pending_exec_policies(self, mutate) -> list[dict]:
         """pending リストの「読む→変更する→書く」を1トランザクションで行う。
@@ -894,8 +899,13 @@ class StateStore:
             ).fetchone()
             items = self._parse_pending_items(row[0] if row else None)
             now = time.time()
-            # 期限切れはここで落とす（読み取りだけの list_* は書き込まない）
-            fresh = [i for i in items if self._pending_item_fresh(i, now)]
+            # ここでは絶対上限だけを超えたものを落とす（読み取りだけの list_* は書き込まない）。
+            # TTL 超過でも作成 run が生きている間は使う側（_bind_pending_exec_policies）が
+            # 判断するので、書き込み経路で消してしまわない（B192）。
+            fresh = [
+                i for i in items
+                if self._pending_item_fresh(i, now, self.PENDING_EXEC_POLICY_MAX_AGE)
+            ]
             new_items = mutate(fresh) or []
             conn.execute(
                 "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
@@ -912,14 +922,22 @@ class StateStore:
         finally:
             conn.close()
 
-    def list_pending_exec_policies(self) -> list[dict]:
+    def list_pending_exec_policies(self, include_expired: bool = False) -> list[dict]:
         """作成時に指定されたが、まだスレッドIDに紐付いていないポリシー。
 
         読み取り専用（期限切れは返さないだけで、DB からの削除は次の更新時にまとめて行う）。
         呼び出し側は毎リクエストここを通るので、ここで書き込みトランザクションを
         取ると単票取得まで write-lock 待ちになる。
+
+        include_expired=True は TTL を過ぎた項目も返す（B192）。作成 run が生きている間に
+        15分を超えた pending を pid→スレッドの正確な対応付けで使うため。
         """
         items = self._parse_pending_items(self._get_config_value(self.PENDING_EXEC_POLICIES_KEY))
+        if include_expired:
+            return [
+                i for i in items
+                if self._pending_item_fresh(i, time.time(), self.PENDING_EXEC_POLICY_MAX_AGE)
+            ]
         now = time.time()
         return [i for i in items if self._pending_item_fresh(i, now)]
 

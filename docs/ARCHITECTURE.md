@@ -177,6 +177,16 @@ B191: 保存済みの `exec_policy` が解釈できない値（タイポ例 `rea
 detail/list とも `yolo`、`resolve_exec_flags("hermes","read_only")` → `('yolo','',['--yolo'])`）。
 未指定（NULL / 空文字）は従来どおり `yolo`。API のリクエスト値は従来どおり Literal で 422（未変更）。
 
+B192: 作成時に指定した `exec_policy`（pending）と作成 run の追跡は、作成から 900 秒（TTL）で
+無条件に失効していた。長い初回プロンプト（15分超）の間に一覧取得が来ないと、pending が消えて
+新規スレッドは既定 `yolo` のまま確定し（N3 fail-open）、作成 run も未対応付けのまま追跡を外れて
+`/runs` に出ず、`/reply` の二重 dispatch 防止も完了通知（N1/N2）も効かなかった
+（実測: 隔離テストで作成 run 生存中に時刻を 901 秒戻すと `exec_policy='yolo'`・`/run` は `running=false`）。
+作成 run が生きている間は TTL で捨てず、TTL 超過の pending は `run_pid`→スレッドの正確な対応付け
+（および再起動後のプロンプト完全一致）でだけ束縛する。曖昧なヒューリスティックには TTL 超過の
+項目を使わず、作成 run が死んでいれば破棄する（無関係スレッドへの漏れ防止）。
+書き込み経路の掃除は絶対上限 `PENDING_EXEC_POLICY_MAX_AGE`(6h) のみ。
+
 readonly の `-t` には **`vision` を入れてはいけない**（B122）。hermes は起動時に「要求したツールセットが
 そのモデル/サーフェスで使えるか」を検証し、1つでも不可なら
 `invalid_params (toolsets: not available on this surface: vision_analyze)` で **run ごと起動失敗**する

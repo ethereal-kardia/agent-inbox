@@ -3474,6 +3474,18 @@ class ReplyDispatcher:
             return True
 
     @classmethod
+    def _created_rec_alive(cls, rec: dict) -> bool:
+        """未対応付けの作成 run のプロセスがまだ生きているか（B192）。"""
+        proc = rec.get("proc")
+        if proc is not None:
+            poll = getattr(proc, "poll", None)
+            return bool(poll is not None and poll() is None)
+        try:
+            return _pid_alive(int(rec["pid"]))
+        except Exception:
+            return False
+
+    @classmethod
     def created_run_tracked(cls, pid: int) -> bool:
         """作成 run をまだ追跡しているか（対応付け待ちの一覧に居るか）。"""
         with cls._lock:
@@ -3604,8 +3616,12 @@ class ReplyDispatcher:
         by_agent: Dict[str, List[dict]] = {}
         for rec in pending:
             if now - rec["started_at"] > cls.CREATED_RUN_BIND_TTL:
-                cls._forget_created_run(rec)
-                continue
+                # B192: 生きている作成 run は TTL で追跡を捨てない。長い初回プロンプト中に
+                # 一覧取得が来ないと、そのスレッドは未追跡のまま（/runs 非表示・/reply 二重
+                # spawn・完了通知なし）になり、pending の exec_policy も適用されない（yolo）。
+                if not cls._created_rec_alive(rec):
+                    cls._forget_created_run(rec)
+                    continue
             by_agent.setdefault(rec["agent"], []).append(rec)
         for agent, recs in by_agent.items():
             recs.sort(key=lambda r: r["started_at"])
