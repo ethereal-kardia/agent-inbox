@@ -22,6 +22,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from agent_inbox_bridge import adapters as _adapters  # noqa: E402
 from agent_inbox_bridge.adapters import ReplyDispatcher  # noqa: E402
 from agent_inbox_bridge.models import ThreadSummary  # noqa: E402
 
@@ -134,12 +135,17 @@ def test_create_session_log_failure_leaves_no_temp_query_file(tmp_path, monkeypa
         monkeypatch.setenv("OPENCODE_BIN", _fake_bin(tmp_path, "opencode"))
     else:
         monkeypatch.setenv("HERMES_BIN", _fake_bin(tmp_path, "hermes"))
-    # create_session のログ名は new_{agent}_{epoch秒}.log。同じ名前のディレクトリを
-    # 先に置いて open() を失敗させる（実行時刻の揺れを吸収するため前後を広めに覆う）。
+    # create_session のログ名は new_{agent}_{epoch秒}_{uuid8}.log（B194）。
+    # uuid を固定し、同じ名前のディレクトリを先に置いて open() を失敗させる
+    # （実行時刻の揺れを吸収するため前後を広めに覆う）。
+    class _FixedUuid:
+        hex = "deadbeef"
+
+    monkeypatch.setattr(_adapters.uuid, "uuid4", lambda: _FixedUuid())
     log_dir = tmp_path / "logs"
     now_s = int(time.time())
     for ts in range(now_s - 2, now_s + 10):
-        (log_dir / f"new_{agent}_{ts}.log").mkdir()
+        (log_dir / f"new_{agent}_{ts}_deadbeef.log").mkdir()
 
     with pytest.raises(OSError):
         ReplyDispatcher.create_session(agent, "SECRET create", exec_policy="readonly")

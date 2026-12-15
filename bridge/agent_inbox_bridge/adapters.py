@@ -3741,7 +3741,12 @@ class ReplyDispatcher:
         cwd = expanded_ws if (expanded_ws and os.path.isdir(expanded_ws)) else os.path.expanduser("~")
         log_dir = os.environ.get("AGENT_INBOX_REPLY_LOG_DIR", "/tmp/agent-inbox-replies")
         os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, f"new_{agent}_{int(time.time())}.log")
+        # B194: ログ名の時刻は秒精度しか無く、同じ秒に2件作成すると別スレッドの
+        # 初回プロンプトが同じログファイルへ混ざり、`/threads/{id}/run` の tail や
+        # 終了 run の記録(N1)が他スレッドの出力を指していた。一意な接尾辞を付ける。
+        log_path = os.path.join(
+            log_dir, f"new_{agent}_{int(time.time())}_{uuid.uuid4().hex[:8]}.log"
+        )
 
         # B90: 初回プロンプトの run を後からスレッドへ対応付けるため、作成直前の
         # スレッドID集合を控える（この後に現れたIDだけを候補にする）。
