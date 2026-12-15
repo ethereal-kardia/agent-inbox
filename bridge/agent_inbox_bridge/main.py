@@ -246,14 +246,8 @@ _JSON_GZIP_EXCLUDED_CONTENT_TYPES = (
     "text/event-stream",
 )
 
-app.add_middleware(
-    GZipMiddleware,
-    minimum_size=1024,
-    compresslevel=6,
-    # 128KiB 未満はイベントループ上で圧縮される（この一覧は 106KB）。
-    thread_minimum_size=64 * 1024,
-    exclude_content_types=_JSON_GZIP_EXCLUDED_CONTENT_TYPES,
-)
+# B193: GZipMiddleware 自体は `"gzip" in Accept-Encoding` の部分文字列判定で
+# `gzip;q=0` を拒否と見ないため、q 値を正規化するラッパーを後段の定義のあとで登録する。
 
 
 # --- B152: JSON 応答の gzip 済み本文を内容ハッシュで使い回す ----------------------
@@ -273,19 +267,102 @@ def clear_gzip_body_cache() -> None:
         _GZIP_BODY_CACHE.clear()
 
 
+def _accepts_gzip_header(header: str) -> bool:
+    """Accept-Encoding ヘッダ値から gzip を受け入れるか判定する（B193）。
+
+    旧実装は `"q=0" in params` の部分文字列判定だったため、
+    `gzip;q=0.9` を拒否と誤判定して圧縮キャッシュ経路を素通りさせ、
+    `gzip;q=0, *` を逆に受け入れていた。明示的な gzip の q を `*` より優先し、
+    q は 0..1 の数値として扱う（不正値は 0＝拒否、省略時は 1）。
+    """
+    gzip_q: Optional[float] = None
+    wildcard_q: Optional[float] = None
+
+    def _parse_q(params: list[str]) -> float:
+        for param in params:
+            name, sep, value = param.partition("=")
+            if name.strip().lower() != "q":
+                continue
+            if not sep:
+                return 0.0
+            try:
+                q = float(value.strip().strip('"'))
+            except ValueError:
+                return 0.0
+            if not (0.0 <= q <= 1.0):
+                return 0.0
+            return q
+        return 1.0
+
+    for part in (header or "").split(","):
+        pieces = part.split(";")
+        token = pieces[0].strip().lower()
+        if token not in ("gzip", "*"):
+            continue
+        q = _parse_q(pieces[1:])
+        if token == "gzip":
+            if gzip_q is None or q > gzip_q:
+                gzip_q = q
+        else:
+            if wildcard_q is None or q > wildcard_q:
+                wildcard_q = q
+    if gzip_q is not None:
+        return gzip_q > 0.0
+    return wildcard_q is not None and wildcard_q > 0.0
+
+
 def _accepts_gzip(request: Optional[Request]) -> bool:
     if request is None:
         return False
-    header = request.headers.get("accept-encoding", "")
-    for part in header.split(","):
-        token = part.split(";")[0].strip().lower()
-        if token not in ("gzip", "*"):
-            continue
-        params = part.lower().replace(" ", "")
-        if "q=0" in params:
-            continue
-        return True
-    return False
+    return _accepts_gzip_header(request.headers.get("accept-encoding", ""))
+
+
+class _StrictGZipMiddleware:
+    """Accept-Encoding の q 値と明示拒否を尊重する GZipMiddleware ラッパー（B193）。
+
+    Starlette の GZipMiddleware は `"gzip" in Accept-Encoding` の部分文字列で
+    判定するため、`Accept-Encoding: gzip;q=0` や `gzip;q=0, *` のように
+    クライアントが gzip を明示的に拒否しても圧縮応答を返してしまう。
+    ここで正規化したヘッダ（受け入れる時だけ `gzip`、拒否時は `identity`）に
+    差し替えて内側の GZipMiddleware に渡す。
+    """
+
+    def __init__(self, app, **kwargs):
+        self.app = app
+        self._gzip = GZipMiddleware(app, **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self._gzip(scope, receive, send)
+            return
+        raw_headers = list(scope.get("headers") or [])
+        accept_values = [
+            value.decode("latin-1")
+            for key, value in raw_headers
+            if key.lower() == b"accept-encoding"
+        ]
+        accepted = _accepts_gzip_header(",".join(accept_values))
+        rewritten = [
+            (key, value)
+            for key, value in raw_headers
+            if key.lower() != b"accept-encoding"
+        ]
+        rewritten.append(
+            (b"accept-encoding", b"gzip" if accepted else b"identity")
+        )
+        new_scope = dict(scope)
+        new_scope["headers"] = rewritten
+        await self._gzip(new_scope, receive, send)
+
+
+app.add_middleware(
+    _StrictGZipMiddleware,
+    minimum_size=1024,
+    compresslevel=6,
+    # 128KiB 未満はイベントループ上で圧縮される（この一覧は 106KB）。
+    thread_minimum_size=64 * 1024,
+    exclude_content_types=_JSON_GZIP_EXCLUDED_CONTENT_TYPES,
+)
 
 
 def _gzip_compressed_body(body: bytes) -> bytes:
