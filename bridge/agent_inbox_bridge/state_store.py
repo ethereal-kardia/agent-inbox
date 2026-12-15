@@ -232,9 +232,16 @@ class StateStore:
                     thread_id TEXT NOT NULL,
                     message TEXT NOT NULL,
                     created_at REAL NOT NULL,
-                    thread_json TEXT NOT NULL
+                    thread_json TEXT NOT NULL,
+                    dispatched INTEGER NOT NULL DEFAULT 0
                 )
             ''')
+            rq_cols = {row[1] for row in conn.execute("PRAGMA table_info(run_queue)").fetchall()}
+            if "dispatched" not in rq_cols:
+                # B195: dispatch 済みの目印。永続行の削除に失敗しても再起動で再実行しない
+                conn.execute(
+                    "ALTER TABLE run_queue ADD COLUMN dispatched INTEGER NOT NULL DEFAULT 0"
+                )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_run_queue_thread ON run_queue (thread_id, created_at)"
             )
@@ -585,12 +592,17 @@ class StateStore:
                 (item_id, thread_id, message, float(created_at), thread_json),
             )
 
-    def list_run_queue_items(self) -> list[dict]:
+    def list_run_queue_items(self, include_dispatched: bool = False) -> list[dict]:
+        """キュー項目を古い順で返す。既定では dispatch 済みの目印が付いた行を除く（B195）。"""
+        query = (
+            "SELECT id, thread_id, message, created_at, thread_json, dispatched "
+            "FROM run_queue"
+        )
+        if not include_dispatched:
+            query += " WHERE dispatched = 0"
+        query += " ORDER BY created_at ASC, rowid ASC"
         with sqlite3.connect(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT id, thread_id, message, created_at, thread_json "
-                "FROM run_queue ORDER BY created_at ASC, rowid ASC"
-            ).fetchall()
+            rows = conn.execute(query).fetchall()
         return [
             {
                 "id": item_id,
@@ -598,9 +610,28 @@ class StateStore:
                 "message": message,
                 "created_at": created_at,
                 "thread_json": thread_json,
+                "dispatched": int(dispatched or 0),
             }
-            for item_id, thread_id, message, created_at, thread_json in rows
+            for item_id, thread_id, message, created_at, thread_json, dispatched in rows
         ]
+
+    def mark_run_queue_item_dispatched(self, item_id: str) -> bool:
+        """dispatch を始める項目に既読の目印を付ける（B195）。
+
+        行削除が失敗したり bridge が直後に落ちたりしても、再起動の attach が
+        同じ指示を再実行しないようにするための目印。
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                "UPDATE run_queue SET dispatched = 1 WHERE id = ?", (item_id,)
+            )
+            return cursor.rowcount >= 1
+
+    def purge_dispatched_run_queue_items(self) -> int:
+        """dispatch 済みの目印が付いた行を掃除する（B195）。"""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute("DELETE FROM run_queue WHERE dispatched = 1")
+            return cursor.rowcount
 
     def delete_run_queue_item(self, item_id: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:

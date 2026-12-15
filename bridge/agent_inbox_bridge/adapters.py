@@ -4072,6 +4072,13 @@ class RunQueue:
         with cls._lock:
             cls._store = store
             cls._items.clear()
+            # B195: 前回の dispatch で永続行の削除に失敗した残骸（dispatched=1）を掃除する。
+            # ただし掃除自体が失敗しても、list_run_queue_items() が既定で dispatched=0 を
+            # 返すので、その項目を再実行することはない。
+            try:
+                store.purge_dispatched_run_queue_items()
+            except Exception as exc:
+                print(f"[run_queue] failed to purge dispatched rows: {exc}", flush=True)
             for row in store.list_run_queue_items():
                 try:
                     thread = ThreadSummary.model_validate(json.loads(row["thread_json"]))
@@ -4279,6 +4286,21 @@ class RunQueue:
                     if not entries:
                         cls._items.pop(thread.id, None)
                 if cls._store is not None:
+                    # B195: dispatch の前に「実行済み」の目印を永続化する。行削除が失敗しても
+                    # 再起動時の attach が dispatched=1 の行を無視するので、同じ指示を
+                    # 二重実行しない（実測: 削除失敗→dispatch→再起動で先頭が復活し再実行）。
+                    # 目印すら書けない時は実行せずキュー先頭へ戻す（fail closed）。
+                    # 記憶だけ進めて DB に残すと、再起動で二重実行になるか、指示が消える。
+                    try:
+                        cls._store.mark_run_queue_item_dispatched(item.id)
+                    except Exception as exc:
+                        with cls._lock:
+                            cls._items.setdefault(thread.id, []).insert(0, item)
+                        print(
+                            f"[run_queue] failed to claim persisted item {item.id} on {thread.id}: {exc}",
+                            flush=True,
+                        )
+                        raise
                     try:
                         cls._store.delete_run_queue_item(item.id)
                     except Exception as exc:

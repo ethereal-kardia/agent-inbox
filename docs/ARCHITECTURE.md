@@ -237,6 +237,11 @@ readonly の `-t` には **`vision` を入れてはいけない**（B122）。he
     item ...`）。例外を投げると指示が実行されず、reaper が握り潰して後続も停止する
     （実測: readonly DB で OperationalError・dispatch 0回・memory から1件消失）。
   - `POST /queue` と `DELETE /queue/{item_id}` の `sqlite3.Error` は 503 で返す（以前は未処理 500）。
+- B195: `run_queue` に `dispatched` 列（自動マイグレーション）を追加し、`pump()` は dispatch の**前**に
+  `mark_run_queue_item_dispatched(id)` で目印を付けてから行を削除する。行削除に失敗して行が残っても
+  `attach()` は `dispatched=1` の行を復元せず掃除するため、再起動で同じ指示を二重実行しない
+  （実測: 削除失敗→dispatch→再起動で `['first','second']` が復活していた）。目印すら書けない時は
+  dispatch せずキュー先頭へ項目を戻して例外を返す（fail closed・指示は消さず次回 pump で再試行）。
 - B72: 再起動で引き継いだ（adopted）run が走っているスレッドに後から積んだ場合も、
   run 終了時にキューが続行する。`pump()` は「実行中なので dispatch しない」判定をした時点で
   adopted pid があれば `watch_adopted_run()` の watcher を必ず登録する
