@@ -75,6 +75,23 @@ def _parse_start_ticks(value) -> Optional[int]:
         return None
 
 
+def _parse_started_at(value, fallback: float) -> float:
+    """DB から読んだ started_at を安全に float へ（B206）。
+
+    非数値・bool・NaN/Inf は観測時刻（fallback）へ倒す。壊れた1行の started_at で
+    adopted run の終了記録（N1 通知）や起動時の adopt（N2 キュー復元）を止めない。
+    """
+    if value is None or isinstance(value, bool):
+        return fallback
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if result != result or result in (float("inf"), float("-inf")):
+        return fallback
+    return result
+
+
 def _proc_start_ticks(pid: int) -> Optional[int]:
     """プロセス起動時刻（`/proc/<pid>/stat` の field 22 starttime、clock tick 単位）。読めなければ None。
 
@@ -2030,7 +2047,7 @@ class ReplyDispatcher:
             "cwd": row.get("cwd") or os.path.expanduser("~"),
             "workspace": "",
             "explicit_workspace": False,
-            "started_at": float(row.get("started_at") or time.time()),
+            "started_at": _parse_started_at(row.get("started_at"), time.time()),
             "log_path": row.get("log_path") or "",
             # 再起動前のスナップショットは失われているため候補は「開始以後に動いたスレッド」
             "known_ids": set(),
@@ -2062,7 +2079,7 @@ class ReplyDispatcher:
             "cwd": row.get("cwd") or os.path.expanduser("~"),
             "workspace": "",
             "explicit_workspace": False,
-            "started_at": float(row.get("started_at") or time.time()),
+            "started_at": _parse_started_at(row.get("started_at"), time.time()),
             "log_path": row.get("log_path") or "",
             "known_ids": set(),
             "known_recent_ids": None,
@@ -2252,7 +2269,7 @@ class ReplyDispatcher:
                 row = None
         # B202: 再起動前に書かれた本文入り一時ファイルを回収する（行からパスを読む）
         cls._remove_temp_query_file((row or {}).get("query_file"))
-        started_at = float(row["started_at"]) if row and row.get("started_at") is not None else now
+        started_at = _parse_started_at((row or {}).get("started_at"), now)
         log_path = (row or {}).get("log_path") or ""
         if not log_path:
             log_dir = os.environ.get("AGENT_INBOX_REPLY_LOG_DIR", "/tmp/agent-inbox-replies")
@@ -2415,7 +2432,7 @@ class ReplyDispatcher:
                 row = store.get_active_run(thread_id, pid)
             except Exception:
                 row = None
-        started_at = float(row["started_at"]) if row and row.get("started_at") is not None else time.time()
+        started_at = _parse_started_at((row or {}).get("started_at"), time.time())
         log_path = (row or {}).get("log_path") or ""
         if not log_path:
             log_dir = os.environ.get("AGENT_INBOX_REPLY_LOG_DIR", "/tmp/agent-inbox-replies")
