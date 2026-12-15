@@ -153,6 +153,33 @@ fun fastFollowUpDelaySeconds(activeRunCount: Int): Long? =
     if (activeRunCount > 0) FAST_FOLLOW_UP_SECONDS else null
 
 /**
+ * 実行中の run を残してアプリを離れる時、追いかけ観測（2分）を積むか（B201）。
+ *
+ * 追いかけは RunWatchWorker が「実行中 run を観測した後」にしか積めない。
+ * 返信を送って run を始めた直後にアプリを閉じると、定期ワーカー（15分）が起きるまで
+ * 誰も実行中を観測しないため、完了通知(N1)が最大15分遅れていた
+ * （＝「アプリを閉じていても完了を知らせる」の一番普通のケースで遅れる）。
+ * 背景へ移る時点で実行中が残っていれば1回だけ2分の追いかけを積み、あとは
+ * ワーカー自身の連鎖（実行中なら再び2分後）に任せる。
+ * 通知設定がOFFなら積まない（どうせ通知しないので電池を無駄にしない）。
+ */
+fun shouldScheduleFastFollowUpOnBackground(notifyEnabled: Boolean, hasActiveRun: Boolean): Boolean =
+    notifyEnabled && hasActiveRun
+
+/**
+ * uiState から「実行中の run がある」かを判定する。
+ * 一覧の status / 追跡中の runStatus / 詳細の status のどれかが running なら実行中
+ * （別端末が始めた run は一覧か詳細でしか見えないので、3つとも見る）。
+ */
+fun isAnyRunActive(
+    threadStatuses: List<String>,
+    runStatusRunning: Boolean?,
+    detailStatus: String?
+): Boolean = threadStatuses.any { it == "running" } ||
+    runStatusRunning == true ||
+    detailStatus == "running"
+
+/**
  * 次の追いかけ観測を積むかの実効的な実行中 run 数。
  * active 取得に失敗（null）した時に 0 へ落とすと、実行中なのに2分追いかけが
  * 積まれず次の15分定期まで完了通知が遅れる。前回スナップショットの数を引き継ぐ。

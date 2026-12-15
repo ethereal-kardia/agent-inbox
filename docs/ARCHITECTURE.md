@@ -400,6 +400,11 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   `fastFollowUpDelaySeconds(0)` で2分追いかけを積まず15分定期まで通知が遅れていた。
   取得失敗時は前回スナップショットの実行中スレッド数を引き継ぐ
   （`activeRunCountForFollowUp`、取得成功時は実際の件数だけを使う）。
+- B201: 追いかけはワーカーが「実行中 run を観測した後」にしか積めないため、返信を
+  送った直後にアプリを閉じると15分定期が起きるまで誰も実行中を観測せず、完了通知が
+  最大15分遅れていた。`MainActivity.onStop` で実行中（一覧 status / runStatus /
+  詳細 status のいずれかが running）かつ通知ONなら、2分の追いかけを1回積む
+  （`shouldScheduleFastFollowUpOnBackground` / `isAnyRunActive`、以後はワーカーの連鎖）。
 - 重複抑止: `thread_id + finished_at(ms)` を一意キーにし、watermark でも二重通知を防ぐ。
   初回は `baselineSet` を永続化して通知せず基準合わせだけ行う（インストール直後の一斉通知を防ぐ）。
 - 抑制: アプリが前面、または画面点灯中（`PowerManager.isInteractive`）は通知しない。抑制時も watermark は前進する。

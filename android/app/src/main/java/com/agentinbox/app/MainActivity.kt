@@ -28,9 +28,12 @@ import com.agentinbox.app.data.PlayUpdateController
 import com.agentinbox.app.data.PlayUpdateUiState
 import com.agentinbox.app.data.ThemeMode
 import com.agentinbox.app.notify.AppForegroundTracker
+import com.agentinbox.app.notify.FAST_FOLLOW_UP_SECONDS
 import com.agentinbox.app.notify.RunNotifications
 import com.agentinbox.app.notify.RunWatchScheduler
+import com.agentinbox.app.notify.isAnyRunActive
 import com.agentinbox.app.notify.shouldRebaselineOnEnable
+import com.agentinbox.app.notify.shouldScheduleFastFollowUpOnBackground
 import com.agentinbox.app.ui.InboxScreen
 import com.agentinbox.app.ui.InboxViewModel
 import com.agentinbox.app.ui.NEW_SESSION_THREAD_ID
@@ -302,7 +305,22 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         AppForegroundTracker.isForeground = false
         viewModel.stopListAutoRefresh()
+        // B201: 実行中の run を残してアプリを離れる時は、完了通知(N1)が
+        // 15分定期ワーカー待ちにならないよう2分の追いかけを1回積む。
+        scheduleRunWatchFollowUpOnBackground()
         super.onStop()
+    }
+
+    private fun scheduleRunWatchFollowUpOnBackground() {
+        val state = viewModel.uiState.value
+        val active = isAnyRunActive(
+            threadStatuses = state.threads.map { it.status },
+            runStatusRunning = state.runStatus?.running,
+            detailStatus = state.selectedDetail?.status
+        )
+        if (shouldScheduleFastFollowUpOnBackground(state.settings.notifyOnRunFinished, active)) {
+            RunWatchScheduler.scheduleFastFollowUp(this, FAST_FOLLOW_UP_SECONDS)
+        }
     }
 
     /** 設定（ON/OFF）を見て15分周期の実行監視ワーカーを同期する。 */
