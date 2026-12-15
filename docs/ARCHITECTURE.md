@@ -131,8 +131,12 @@ flowchart TB
 - `POST /api/v1/threads/bulk-state` も `thread_states` に状態行を作るため、書き込み前に pending を解決する
   （B85）。解決しないと、作成直後にアプリの一括既読/アーカイブが走った場合、要求した `readonly` が
   既定 `yolo` の状態行に潰され、pending の候補条件（状態行がまだ無い）も満たさず永久に適用されない
-  （実測: bulk-state 直後の詳細 `exec_policy=yolo` / 返信 argv に `--yolo`）。対象はリクエストに含まれる
-  実在スレッドだけに限り、無関係なスレッドへは紐付けない。明示 `exec_policy` を含む patch は従来どおり patch が勝つ。
+  （実測: bulk-state 直後の詳細 `exec_policy=yolo` / 返信 argv に `--yolo`）。
+  候補は要求に含まれるIDではなく `existing_threads`（そのエージェントの全スレッド・取得済み）を渡し、
+  先に `bind_created_runs` を回す（B165）。リクエスト内のIDだけを渡していたため、作成されたスレッド Y
+  （要求に含まれない・より新しい）を無視して、要求に含まれる無関係な新規スレッド X が
+  `max(updated_at)` で `readonly` を吸い取っていた（一覧取得の正準経路と結果が食い違う。実測: bulk-state 後
+  `hermes:x=readonly` / `hermes:y=未設定`）。明示 `exec_policy` を含む patch は従来どおり patch が勝つ。
 
 - `PATCH /api/v1/threads/{id}/state` と bulk-state の状態書き込みは 1文の UPSERT
   （`ON CONFLICT(thread_id) DO UPDATE SET <指定列のみ>`）で行う。以前は SELECT → Python マージ →

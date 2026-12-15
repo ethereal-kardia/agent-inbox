@@ -2090,13 +2090,20 @@ def bulk_update_thread_state(
     # 先に解決しないと、作成時に要求した readonly/standard が既定の yolo の状態行に潰され、
     # 以後 pending の候補条件（状態行がまだ無い）を満たさず永久に適用されない
     # （実測: bulk-state(既読) 直後の詳細 exec_policy=yolo / 返信 argv に --yolo）。
-    # 対象はリクエストに含まれる実在スレッドだけ（無関係なスレッドへ横取りさせない）。
+    # B165: 候補は「リクエストに含まれるID」ではなく、そのエージェントの全スレッドを渡す。
+    # 部分集合だけを渡すと、正しい作成スレッド Y（要求に含まれない・より新しい）を無視して
+    # 要求に含まれる無関係な新規スレッド X が max(updated_at) で勝ち、readonly を吸い取る
+    # （一覧取得の正準経路 `_load_raw_threads` と結果が食い違う）。全スレッドは上の
+    # `existing_threads` を組む時点で既に取得済みなので追加コストはない。
+    # また作成 run の対応付け（B90）を先に進めておき、pid→スレッドで直接束縛できるようにする。
     if existing_threads:
+        all_threads = list(existing_threads.values())
         try:
-            _bind_pending_exec_policies(
-                store,
-                [existing_threads[tid] for tid in thread_ids if tid in existing_threads],
-            )
+            ReplyDispatcher.bind_created_runs(all_threads)
+        except Exception:
+            pass
+        try:
+            _bind_pending_exec_policies(store, all_threads)
         except Exception:
             # 紐付け失敗で一括更新そのものを壊さない
             pass
