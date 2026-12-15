@@ -384,6 +384,12 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   既に新しい終了 run がある場合・同じ pid の二度目は記録しない（冪等）。
   watcher は従来どおり `(thread_id, pid)` で1本に集約し、boot 後にキュー用の `on_exit` が
   遅れて渡されても `_adopted_on_exit` 経由で呼ばれる（B72 のキュー継続と共存）。
+  B169: cancel の pgrep フォールバック（追跡を失った run に SIGTERM を送る経路・B109）で
+  送った pid も adopted run と同じく `_adopted` / `_cancelling_pid` に登録し、watcher を張る。
+  従来は猶予中も `is_running()` が False（次の `/reply` が 202 で二重 spawn）・2回目の cancel が
+  SIGKILL にならない・終了記録が残らない（`/runs?finished_only=true` に出ない＝中断通知が
+  落ちる）だった（実測: cancel 後 `is_running=False`、記録 0 件、2回目 cancel 後も TERM 無視
+  CLI が生存 → 修正後 running=True・終了記録 exit_code=-15・2回目 cancel で即死）。
   Doze 中は定期ワーカーがメンテナンスウィンドウまで遅延する（watermark 差分なので取りこぼしはしない）。
   ポーリング間隔より短い run も差分APIで次回観測時に拾える（B57 実測は `docs/B57_NOTIFICATIONS_20261212.md`）。
 - B82: bridge が落ちている間に run が終わった場合（`active_runs` の pid が死亡）も、
