@@ -2745,9 +2745,9 @@ class ReplyDispatcher:
                     text=True,
                     timeout=3,
                 )
+                matched: list[int] = []
                 if res.returncode == 0:
                     my_pid = os.getpid()
-                    signaled: list[int] = []
                     for line in res.stdout.splitlines():
                         line = line.strip()
                         if not line.isdigit():
@@ -2765,36 +2765,63 @@ class ReplyDispatcher:
                                 flush=True,
                             )
                             continue
-                        try:
-                            os.kill(pid, signal.SIGTERM)
-                            cancelled = True
-                            signaled.append(pid)
-                        except ProcessLookupError:
-                            pass
-                    # B109: pgrep で見つけた run は in-memory の proc も active_runs 行も無いため、
-                    # 従来は SIGTERM を1回送るだけで escalation が無かった。TERM を無視する CLI
-                    # はそのまま走り続け、cancelled=true を返しつつ実体は生きている（実測: 9秒後も
-                    # 生存）。次に同じスレッドへ /reply すると同一セッションに2本目が載る＝
-                    # B67/B71 が防いでいる事故そのもの。B77 と同じ猶予後 SIGKILL
-                    # （直前に cmdline 再確認・非セッションリーダーには killpg しない）を張る。
-                    for pid in signaled:
-                        # B169: 追跡を失った run でも、SIGTERM を送った pid を adopted run と
-                        # 同じ扱いにして _adopted / _cancelling_pid に登録する。登録しないと
-                        # 猶予中に is_running() が False のまま（次の /reply が 202 で同じ
-                        # セッションへ二重 spawn）・2回目の cancel も SIGKILL にならない・
-                        # watcher が居ないので終了記録（N1 の中断通知）が残らない。
-                        with cls._lock:
-                            cls._adopted[thread.id] = pid
-                            cls._cancelling[thread.id] = time.time()
-                            cls._cancelling_pid[thread.id] = pid
-                        cls._schedule_adopted_kill(
-                            thread.id, pid, thread.agent, thread.external_id
-                        )
-                        cls.watch_adopted_run(
-                            thread.id,
-                            pid,
-                            on_exit=lambda t=thread: RunQueue.pump(t),
-                        )
+                        matched.append(pid)
+                if matched:
+                    # B196: pgrep は最大3秒かかるためスレッドロックの外で走らせる（B185）が、
+                    # その間に同じスレッドへ新しい run が dispatch されると、この cancel は
+                    # 「以前の状態」に対する古いタブ/誤タップなのに、pgrep が拾った新 run へ
+                    # SIGTERM を送ってしまう（実測: cancel が idle で lock を離れた直後に
+                    # /reply が spawn され、新 run が exit_code=-15 で殺された）。
+                    # 送信直前に同じスレッドロックを取り、追跡中の生きた run が居れば
+                    # （＝この cancel の後に始まった run）何もせず False を返す。
+                    lock.acquire()
+                    try:
+                        proc_now = cls._active_procs.get(thread.id)
+                        adopted_now = cls.adopted_pid(thread.id)
+                        new_run_running = (
+                            proc_now is not None and proc_now.poll() is None
+                        ) or (adopted_now is not None and _pid_alive(adopted_now))
+                        if new_run_running:
+                            print(
+                                f"[cancel] skip pgrep matches {matched} on {thread.id}: "
+                                "a new run was dispatched while pgrep was in flight",
+                                flush=True,
+                            )
+                            matched = []
+                        signaled: list[int] = []
+                        for pid in matched:
+                            try:
+                                os.kill(pid, signal.SIGTERM)
+                                cancelled = True
+                                signaled.append(pid)
+                            except ProcessLookupError:
+                                pass
+                        # B109: pgrep で見つけた run は in-memory の proc も active_runs 行も無いため、
+                        # 従来は SIGTERM を1回送るだけで escalation が無かった。TERM を無視する CLI
+                        # はそのまま走り続け、cancelled=true を返しつつ実体は生きている（実測: 9秒後も
+                        # 生存）。次に同じスレッドへ /reply すると同一セッションに2本目が載る＝
+                        # B67/B71 が防いでいる事故そのもの。B77 と同じ猶予後 SIGKILL
+                        # （直前に cmdline 再確認・非セッションリーダーには killpg しない）を張る。
+                        for pid in signaled:
+                            # B169: 追跡を失った run でも、SIGTERM を送った pid を adopted run と
+                            # 同じ扱いにして _adopted / _cancelling_pid に登録する。登録しないと
+                            # 猶予中に is_running() が False のまま（次の /reply が 202 で同じ
+                            # セッションへ二重 spawn）・2回目の cancel も SIGKILL にならない・
+                            # watcher が居ないので終了記録（N1 の中断通知）が残らない。
+                            with cls._lock:
+                                cls._adopted[thread.id] = pid
+                                cls._cancelling[thread.id] = time.time()
+                                cls._cancelling_pid[thread.id] = pid
+                            cls._schedule_adopted_kill(
+                                thread.id, pid, thread.agent, thread.external_id
+                            )
+                            cls.watch_adopted_run(
+                                thread.id,
+                                pid,
+                                on_exit=lambda t=thread: RunQueue.pump(t),
+                            )
+                    finally:
+                        lock.release()
             except Exception:
                 pass
 
