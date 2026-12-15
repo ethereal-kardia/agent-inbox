@@ -686,10 +686,11 @@ class StateStore:
             )
 
     def set_active_run_start_ticks(self, thread_id: str, pid: int, start_ticks: int) -> None:
-        """既存行（B82 以前に書かれた start_ticks=NULL の行）へ起動時刻を補完する。"""
+        """既存行（B82 以前に書かれた start_ticks=NULL や B203 の壊れた値）へ起動時刻を補完する。"""
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
-                "UPDATE active_runs SET start_ticks = ? WHERE thread_id = ? AND pid = ? AND start_ticks IS NULL",
+                "UPDATE active_runs SET start_ticks = ? "
+                "WHERE thread_id = ? AND pid = ? AND (start_ticks IS NULL OR typeof(start_ticks) != 'integer')",
                 (int(start_ticks), thread_id, int(pid)),
             )
 

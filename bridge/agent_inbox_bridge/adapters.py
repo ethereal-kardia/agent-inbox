@@ -65,6 +65,16 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _parse_start_ticks(value) -> Optional[int]:
+    """DB から読んだ start_ticks を整数へ（B203: 壊れた値で adopt 全体を落とさない）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _proc_start_ticks(pid: int) -> Optional[int]:
     """プロセス起動時刻（`/proc/<pid>/stat` の field 22 starttime、clock tick 単位）。読めなければ None。
 
@@ -1951,7 +1961,7 @@ class ReplyDispatcher:
                 # 通常の adopt（thread_id 前提）には載せず、専用に復元する。
                 cls._adopt_created_row(row, store)
                 continue
-            stored_ticks = row.get("start_ticks")
+            stored_ticks = _parse_start_ticks(row.get("start_ticks"))
             current_ticks = _proc_start_ticks(pid)
             if not _pid_alive(pid):
                 cls._record_vanished_run(thread_id, pid)
@@ -1987,10 +1997,10 @@ class ReplyDispatcher:
         （実測: 1本目と2本目が 4.99 秒間同時に同じセッションを書いた）。
         """
         pid = int(row["pid"])
-        stored_ticks = row.get("start_ticks")
+        stored_ticks = _parse_start_ticks(row.get("start_ticks"))
         current_ticks = _proc_start_ticks(pid)
         if not _pid_alive(pid) or (
-            stored_ticks is not None and current_ticks is not None and int(stored_ticks) != current_ticks
+            stored_ticks is not None and current_ticks is not None and stored_ticks != current_ticks
         ):
             # B117: 停止中に終わった（または pid が再利用された）作成 run。
             # 従来は行を捨てるだけで、セッションは残っているのに完了通知(N1)の根拠が
@@ -2984,9 +2994,9 @@ class ReplyDispatcher:
         query_file = row.get("query_file")
         if not query_file or query_file not in " ".join(argv):
             return False
-        stored = row.get("start_ticks")
+        stored = _parse_start_ticks(row.get("start_ticks"))
         current = _proc_start_ticks(pid)
-        if stored is not None and current is not None and int(stored) != int(current):
+        if stored is not None and current is not None and stored != int(current):
             return False
         return True
 
