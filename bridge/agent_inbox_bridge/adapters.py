@@ -1780,6 +1780,59 @@ def normalize_exec_policy(policy: Optional[str]) -> str:
     return "readonly"
 
 
+def hermes_session_persisted_yolo(session_id: Optional[str]) -> bool:
+    """hermes の sessions.model_config に永続化された /yolo があるか。
+
+    hermes は `--resume` 時に session row の `model_config.yolo_mode: true` を読み、
+    `_restore_session_yolo()` で承認ゲートの bypass を再武装する（実測: single-query
+    モードでも `git push --force` / `rm -rf` が approved=True）。bridge の standard は
+    `--yolo` を外すだけなので、この永続フラグがあるスレッドでは standard が fail-open
+    になる（N3）。CLI に永続フラグを消すフラグは無いため、呼び出し側で readonly へ
+    降格する。hermes と同じ解釈で、壊れた model_config は False（hermes も bypass を
+    有効にしない）。DB の読み取り失敗だけは fail-closed で True を返す。
+    """
+    sid = (session_id or "").strip()
+    if not sid:
+        return False
+    db_path = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
+    if not os.path.exists(db_path):
+        return False
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            row = conn.execute(
+                "SELECT model_config FROM sessions WHERE id = ?", (sid,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "no such column" in msg or "no such table" in msg:
+            # 旧スキーマ（永続 yolo の概念が無い）は bypass できないので False
+            return False
+        print(
+            f"[policy] hermes state lookup failed for {sid}: {exc}; "
+            "treating as persisted yolo (fail-closed)",
+            flush=True,
+        )
+        return True
+    except Exception as exc:
+        print(
+            f"[policy] hermes state lookup failed for {sid}: {exc}; "
+            "treating as persisted yolo (fail-closed)",
+            flush=True,
+        )
+        return True
+    if not row or not row[0]:
+        return False
+    raw = row[0]
+    try:
+        cfg = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return False
+    return isinstance(cfg, dict) and bool(cfg.get("yolo_mode"))
+
+
 def resolve_exec_flags(agent: str, policy: Optional[str]) -> Tuple[str, str, List[str]]:
     """(effective_policy, note, extra_argv) を返す。
 
@@ -3220,6 +3273,20 @@ class ReplyDispatcher:
             effective_policy, policy_note, policy_flags = resolve_exec_flags(
                 thread.agent, getattr(thread, "exec_policy", None)
             )
+            # B211: hermes の standard は --yolo を外すだけだが、過去に /yolo を
+            # 永続化したセッション（model_config.yolo_mode=true）を --resume すると
+            # hermes が承認 bypass を再武装し、危険コマンドが素通りする（実測:
+            # git push --force / rm -rf が approved）。消すフラグが無いので readonly へ降格。
+            if (
+                thread.agent == "hermes"
+                and effective_policy == "standard"
+                and hermes_session_persisted_yolo(thread.external_id)
+            ):
+                effective_policy, _, policy_flags = resolve_exec_flags("hermes", "readonly")
+                policy_note = (
+                    "hermes session has a persisted /yolo flag (yolo_mode=true); "
+                    "standard downgraded to readonly (no CLI flag to clear it)"
+                )
             if thread.agent == "agy":
                 cmd.extend(policy_flags)
                 cmd.append(f"--print={text}")
