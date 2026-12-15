@@ -2951,64 +2951,87 @@ class ReplyDispatcher:
         temp_query_file: Optional[str] = None
         stdin_source = subprocess.DEVNULL
         extra_fp = None
-        if thread.agent == "hermes":
-            bin_path = cls._resolve_bin("HERMES_BIN", "hermes", "~/.local/bin/hermes")
-            if not bin_path:
-                raise FileNotFoundError("hermes binary not found")
-            fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_reply_", suffix=".txt")
-            with os.fdopen(fd, "w", encoding="utf-8") as tf:
-                tf.write(text)
-            cmd = [
-                bin_path,
-                "chat",
-                "--resume",
-                thread.external_id,
-                "--query-file",
-                temp_query_file,
-                "--oneshot",
-            ]
-        elif thread.agent == "opencode":
-            bin_path = cls._resolve_bin("OPENCODE_BIN", "opencode", "~/.local/bin/opencode")
-            if not bin_path:
-                raise FileNotFoundError("opencode binary not found")
-            fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_reply_", suffix=".txt")
-            with os.fdopen(fd, "w", encoding="utf-8") as tf:
-                tf.write(text)
-            # argv 渡しだと CLI 側で引用符が付いたまま保存されるため stdin 経由で渡す
-            extra_fp = open(temp_query_file, "rb")
-            stdin_source = extra_fp
-            cmd = [bin_path, "run", "--session", thread.external_id]
-        elif thread.agent == "agy":
-            bin_path = cls._resolve_bin("AGY_BIN", "agy", "~/.local/bin/agy")
-            if not bin_path:
-                raise FileNotFoundError("agy binary not found")
-            cmd = [
-                bin_path,
-                "--conversation",
-                thread.external_id,
-            ]
-        else:
-            raise NotImplementedError(f"Reply is not supported for agent: {thread.agent}")
+        log_fp = None
 
-        # スレッドの exec_policy を実 argv へ解決する（未指定は yolo = 現行動作）
-        effective_policy, policy_note, policy_flags = resolve_exec_flags(
-            thread.agent, getattr(thread, "exec_policy", None)
-        )
-        if thread.agent == "agy":
-            cmd.extend(policy_flags)
-            cmd.append(f"--print={text}")
-        else:
-            cmd.extend(policy_flags)
-
-        log_fp = open(log_path, "a", encoding="utf-8")
-        log_fp.write(
-            f"\n--- [{datetime.now(timezone.utc).isoformat()}] dispatch {thread.id} "
-            f"policy={effective_policy}"
-            f"{' note=' + policy_note if policy_note else ''} ---\n"
-        )
-        log_fp.flush()
+        def _cleanup_pre_spawn() -> None:
+            # B190: Popen に至る前のどの失敗でも一時クエリファイルと開いたハンドルを回収する。
+            # 従来はログの open/write が try の外にあり、そこでの例外ごとに
+            # メッセージ本文入りの agent_inbox_reply_*.txt が /tmp に残り
+            # （opencode では開いた FD も漏れていた）。
+            if log_fp is not None:
+                try:
+                    log_fp.close()
+                except Exception:
+                    pass
+            if extra_fp is not None:
+                try:
+                    extra_fp.close()
+                except Exception:
+                    pass
+            if temp_query_file and os.path.exists(temp_query_file):
+                try:
+                    os.unlink(temp_query_file)
+                except OSError:
+                    pass
 
         try:
+            if thread.agent == "hermes":
+                bin_path = cls._resolve_bin("HERMES_BIN", "hermes", "~/.local/bin/hermes")
+                if not bin_path:
+                    raise FileNotFoundError("hermes binary not found")
+                fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_reply_", suffix=".txt")
+                with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                    tf.write(text)
+                cmd = [
+                    bin_path,
+                    "chat",
+                    "--resume",
+                    thread.external_id,
+                    "--query-file",
+                    temp_query_file,
+                    "--oneshot",
+                ]
+            elif thread.agent == "opencode":
+                bin_path = cls._resolve_bin("OPENCODE_BIN", "opencode", "~/.local/bin/opencode")
+                if not bin_path:
+                    raise FileNotFoundError("opencode binary not found")
+                fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_reply_", suffix=".txt")
+                with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                    tf.write(text)
+                # argv 渡しだと CLI 側で引用符が付いたまま保存されるため stdin 経由で渡す
+                extra_fp = open(temp_query_file, "rb")
+                stdin_source = extra_fp
+                cmd = [bin_path, "run", "--session", thread.external_id]
+            elif thread.agent == "agy":
+                bin_path = cls._resolve_bin("AGY_BIN", "agy", "~/.local/bin/agy")
+                if not bin_path:
+                    raise FileNotFoundError("agy binary not found")
+                cmd = [
+                    bin_path,
+                    "--conversation",
+                    thread.external_id,
+                ]
+            else:
+                raise NotImplementedError(f"Reply is not supported for agent: {thread.agent}")
+
+            # スレッドの exec_policy を実 argv へ解決する（未指定は yolo = 現行動作）
+            effective_policy, policy_note, policy_flags = resolve_exec_flags(
+                thread.agent, getattr(thread, "exec_policy", None)
+            )
+            if thread.agent == "agy":
+                cmd.extend(policy_flags)
+                cmd.append(f"--print={text}")
+            else:
+                cmd.extend(policy_flags)
+
+            log_fp = open(log_path, "a", encoding="utf-8")
+            log_fp.write(
+                f"\n--- [{datetime.now(timezone.utc).isoformat()}] dispatch {thread.id} "
+                f"policy={effective_policy}"
+                f"{' note=' + policy_note if policy_note else ''} ---\n"
+            )
+            log_fp.flush()
+
             proc = subprocess.Popen(
                 cmd,
                 cwd=cwd,
@@ -3018,11 +3041,7 @@ class ReplyDispatcher:
                 start_new_session=True,
             )
         except Exception:
-            log_fp.close()
-            if extra_fp is not None:
-                extra_fp.close()
-            if temp_query_file and os.path.exists(temp_query_file):
-                os.unlink(temp_query_file)
+            _cleanup_pre_spawn()
             raise
 
         with cls._lock:
@@ -3726,79 +3745,99 @@ class ReplyDispatcher:
         temp_query_file: Optional[str] = None
         stdin_source = subprocess.DEVNULL
         extra_fp = None
-        if agent == "hermes":
-            bin_path = cls._resolve_bin("HERMES_BIN", "hermes", "~/.local/bin/hermes")
-            if not bin_path:
-                raise FileNotFoundError("hermes binary not found")
-            if context_length is not None:
-                apply_hermes_context_length(bin_path, model_clean, context_length)
-            fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_new_", suffix=".txt")
-            with os.fdopen(fd, "w", encoding="utf-8") as tf:
-                tf.write(text)
-            cmd = [
-                bin_path,
-                "chat",
-                "--query-file",
-                temp_query_file,
-                "--oneshot",
-            ]
-            if model_clean:
-                if model_clean.startswith("gemini/") or model_clean.startswith("google/"):
-                    actual_model = model_clean.split("/", 1)[1]
-                    cmd.extend(["--provider", "gemini", "-m", actual_model])
-                elif model_clean.startswith("openrouter/"):
-                    actual_model = model_clean.split("/", 1)[1]
-                    cmd.extend(["--provider", "openrouter", "-m", actual_model])
-                elif model_clean.startswith("opencode-go/"):
-                    actual_model = model_clean.split("/", 1)[1]
-                    cmd.extend(["--provider", "opencode-go", "-m", actual_model])
-                elif model_clean.startswith("vllm/") or model_clean.startswith("vllm-solo/"):
-                    actual_model = _resolve_vllm_served_model(model_clean)
-                    cmd.extend(["--provider", "custom", "-m", actual_model])
-                else:
-                    cmd.extend(["-m", model_clean])
-            if reasoning_clean:
-                cmd.extend(["--reasoning", reasoning_clean])
-        elif agent == "opencode":
-            bin_path = cls._resolve_bin("OPENCODE_BIN", "opencode", "~/.local/bin/opencode")
-            if not bin_path:
-                raise FileNotFoundError("opencode binary not found")
-            fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_new_", suffix=".txt")
-            with os.fdopen(fd, "w", encoding="utf-8") as tf:
-                tf.write(text)
-            extra_fp = open(temp_query_file, "rb")
-            stdin_source = extra_fp
-            cmd = [bin_path, "run"]
-            if model_clean:
-                cmd.extend(["-m", model_clean])
-        elif agent == "agy":
-            bin_path = cls._resolve_bin("AGY_BIN", "agy", "~/.local/bin/agy")
-            if not bin_path:
-                raise FileNotFoundError("agy binary not found")
-            cmd = [
-                bin_path,
-            ]
-            if model_clean:
-                cmd.extend(["--model", model_clean])
-            cmd.extend(policy_flags)
-            cmd.append(f"--print={text}")
-        else:
-            raise NotImplementedError(f"New session is not supported for agent: {agent}")
+        log_fp = None
 
-        # hermes/opencode はここで policy フラグを足す（agy は --print の前に追加済み）
-        if agent != "agy":
-            cmd.extend(policy_flags)
+        def _cleanup_pre_spawn() -> None:
+            # B190: dispatch と同じく、Popen 前の失敗で一時クエリファイル/FD を残さない。
+            if log_fp is not None:
+                try:
+                    log_fp.close()
+                except Exception:
+                    pass
+            if extra_fp is not None:
+                try:
+                    extra_fp.close()
+                except Exception:
+                    pass
+            if temp_query_file and os.path.exists(temp_query_file):
+                try:
+                    os.unlink(temp_query_file)
+                except OSError:
+                    pass
 
-        log_fp = open(log_path, "a", encoding="utf-8")
-        log_fp.write(
-            f"\n--- [{datetime.now(timezone.utc).isoformat()}] create_session {agent} "
-            f"cwd={cwd} policy={effective_policy}"
-            f"{' note=' + policy_note if policy_note else ''} ---\n"
-        )
-        log_fp.flush()
-
-        started_at = time.time()
         try:
+            if agent == "hermes":
+                bin_path = cls._resolve_bin("HERMES_BIN", "hermes", "~/.local/bin/hermes")
+                if not bin_path:
+                    raise FileNotFoundError("hermes binary not found")
+                if context_length is not None:
+                    apply_hermes_context_length(bin_path, model_clean, context_length)
+                fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_new_", suffix=".txt")
+                with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                    tf.write(text)
+                cmd = [
+                    bin_path,
+                    "chat",
+                    "--query-file",
+                    temp_query_file,
+                    "--oneshot",
+                ]
+                if model_clean:
+                    if model_clean.startswith("gemini/") or model_clean.startswith("google/"):
+                        actual_model = model_clean.split("/", 1)[1]
+                        cmd.extend(["--provider", "gemini", "-m", actual_model])
+                    elif model_clean.startswith("openrouter/"):
+                        actual_model = model_clean.split("/", 1)[1]
+                        cmd.extend(["--provider", "openrouter", "-m", actual_model])
+                    elif model_clean.startswith("opencode-go/"):
+                        actual_model = model_clean.split("/", 1)[1]
+                        cmd.extend(["--provider", "opencode-go", "-m", actual_model])
+                    elif model_clean.startswith("vllm/") or model_clean.startswith("vllm-solo/"):
+                        actual_model = _resolve_vllm_served_model(model_clean)
+                        cmd.extend(["--provider", "custom", "-m", actual_model])
+                    else:
+                        cmd.extend(["-m", model_clean])
+                if reasoning_clean:
+                    cmd.extend(["--reasoning", reasoning_clean])
+            elif agent == "opencode":
+                bin_path = cls._resolve_bin("OPENCODE_BIN", "opencode", "~/.local/bin/opencode")
+                if not bin_path:
+                    raise FileNotFoundError("opencode binary not found")
+                fd, temp_query_file = tempfile.mkstemp(prefix="agent_inbox_new_", suffix=".txt")
+                with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                    tf.write(text)
+                extra_fp = open(temp_query_file, "rb")
+                stdin_source = extra_fp
+                cmd = [bin_path, "run"]
+                if model_clean:
+                    cmd.extend(["-m", model_clean])
+            elif agent == "agy":
+                bin_path = cls._resolve_bin("AGY_BIN", "agy", "~/.local/bin/agy")
+                if not bin_path:
+                    raise FileNotFoundError("agy binary not found")
+                cmd = [
+                    bin_path,
+                ]
+                if model_clean:
+                    cmd.extend(["--model", model_clean])
+                cmd.extend(policy_flags)
+                cmd.append(f"--print={text}")
+            else:
+                raise NotImplementedError(f"New session is not supported for agent: {agent}")
+
+            # hermes/opencode はここで policy フラグを足す（agy は --print の前に追加済み）
+            if agent != "agy":
+                cmd.extend(policy_flags)
+
+            log_fp = open(log_path, "a", encoding="utf-8")
+            log_fp.write(
+                f"\n--- [{datetime.now(timezone.utc).isoformat()}] create_session {agent} "
+                f"cwd={cwd} policy={effective_policy}"
+                f"{' note=' + policy_note if policy_note else ''} ---\n"
+            )
+            log_fp.flush()
+
+            started_at = time.time()
             proc = subprocess.Popen(
                 cmd,
                 cwd=cwd,
@@ -3808,11 +3847,7 @@ class ReplyDispatcher:
                 start_new_session=True,
             )
         except Exception:
-            log_fp.close()
-            if extra_fp is not None:
-                extra_fp.close()
-            if temp_query_file and os.path.exists(temp_query_file):
-                os.unlink(temp_query_file)
+            _cleanup_pre_spawn()
             raise
 
         # B90: 初回プロンプトも run として追跡する（スレッドIDは次の一覧で対応付ける）。

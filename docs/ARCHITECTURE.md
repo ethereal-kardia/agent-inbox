@@ -619,6 +619,22 @@ Android の `cancelQueueItem` はこの応答を無視し、成功なら常に�
 - テスト: Android JUnit `QueueCancelTrackingTest` 3件、bridge 契約固定
   `test_queue_cancel_dispatched_contract.py` 1件
 
+## Popen 前の失敗で一時クエリファイルが残る（B190）
+
+`ReplyDispatcher.dispatch()` / `create_session()` は hermes/opencode の本文を
+`agent_inbox_reply_*.txt` / `agent_inbox_new_*.txt` へ書いて CLI に渡すが、
+ログファイルの open/write（`log_fp = open(log_path, "a")`）が Popen 失敗時の
+try/except の外にあった。ログを開けない状況（`<safe_id>.log` がディレクトリ・
+書込不可・ディスク満杯など）では、例外で 503 になるたびに本文入りの一時ファイルが
+回収されず残っていた（実測: 失敗3回で3ファイル。opencode は traceback を保持している間
+開いた FD も3本残る）。`create_session` も同じ構造だった。
+
+- Popen に至るまで（引数組み立て・一時ファイル作成・ログ open/write）を try で囲み、
+  例外時は `log_fp`/`extra_fp` を close し一時ファイルを unlink する
+- テスト: `bridge/test_dispatch_temp_cleanup.py` 5件
+  （dispatch のログ失敗で残骸0[hermes/opencode]、create_session のログ失敗で残骸0[hermes/opencode]、
+  正常経路は従来どおり dispatch でき終了後に一時ファイルが消える）
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。
