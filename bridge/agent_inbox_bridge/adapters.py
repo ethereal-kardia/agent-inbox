@@ -4021,17 +4021,22 @@ class RunQueue:
         text = (message or "").strip()
         if not text:
             raise ValueError("Queue message must not be empty")
-        item = QueueItem(thread=thread, message=text)
-        # 先に永続化してからメモリに積む（DB 失敗時にメモリだけ残るのを避ける）
-        if cls._store is not None:
-            cls._store.add_run_queue_item(
-                item_id=item.id,
-                thread_id=thread.id,
-                message=item.message,
-                created_at=item.created_at,
-                thread_json=json.dumps(thread.model_dump(mode="json"), ensure_ascii=False),
-            )
+        # B170: 項目の作成（created_at）・永続化・メモリ追加を1つのロックで直列化する。
+        # ロック外で3つを行うと、先に作られた項目の DB 書き込みが遅れている間に
+        # 後続がメモリへ並び、永続側（ORDER BY created_at ASC）と逆順になって
+        # bridge 再起動で待機中の指示の実行順が入れ替わる（実測: memory
+        # ['second','first'] / db ['first','second'] / 再起動後 ['first','second']）。
+        # 先に永続化してからメモリに積む契約（DB 失敗時にメモリだけ残さない）は維持する。
         with cls._lock:
+            item = QueueItem(thread=thread, message=text)
+            if cls._store is not None:
+                cls._store.add_run_queue_item(
+                    item_id=item.id,
+                    thread_id=thread.id,
+                    message=item.message,
+                    created_at=item.created_at,
+                    thread_json=json.dumps(thread.model_dump(mode="json"), ensure_ascii=False),
+                )
             cls._items.setdefault(thread.id, []).append(item)
         return item
 

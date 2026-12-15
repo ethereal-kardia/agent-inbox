@@ -183,6 +183,11 @@ readonly の `-t` には **`vision` を入れてはいけない**（B122）。he
   未処理の 500 に化けていた）。
 - 順序は積んだ順（FIFO）。run 終了時に reaper が次を pump する。スレッド単位ロックで
   「実行中判定 → spawn」を直列化し、reply 経由と競合しても二重起動しない。
+- B170: `enqueue()` は項目の作成（`created_at`）・`run_queue` への永続化・メモリ追加を
+  1つのロックで直列化する。以前はロック外で行っていたため、先に積まれた項目の DB 書き込みが
+  遅れている間に後続がメモリへ並び、永続側（`ORDER BY created_at ASC`）と逆順になって
+  bridge 再起動で待機中の指示の実行順が入れ替わった
+  （実測: memory `['second','first']` / db `['first','second']` / 再起動後 `['first','second']`）。
 - 永続化: `run_queue` テーブル（`id`, `thread_id`, `message`, `created_at`, `thread_json`）。
   積む時点のスレッド情報（workspace / exec_policy / external_id）を `thread_json` に保持する。
   bridge 再起動時は `RunQueue.attach()` で復元し、`recover_stale()` が
