@@ -4053,6 +4053,16 @@ class RunQueue:
                 raise ThreadAlreadyRunningError(
                     "Thread is already running; enqueue with POST /api/v1/threads/{id}/queue"
                 )
+            if cls.count(thread.id) > 0:
+                # 実行中 run は無いが、先に積まれた未実行の指示が残っている時
+                # （先行 run のプロセス終了〜reaper の pump までの窓、再起動直後など）。
+                # ここで is_running だけを見て即時 dispatch すると、キューに積まれた指示を
+                # 追い越して新しい返信が先に走り、FIFO(N2) が破れる。
+                # 呼び出し側（アプリ）は 409 で /queue に積み直す契約なので、実行中と同じ
+                # 扱いで拒否し、キュー順のまま流す。
+                raise ThreadAlreadyRunningError(
+                    "Thread has queued instructions; enqueue with POST /api/v1/threads/{id}/queue"
+                )
             return ReplyDispatcher.dispatch(cls._current_thread(thread), message)
 
     @classmethod
