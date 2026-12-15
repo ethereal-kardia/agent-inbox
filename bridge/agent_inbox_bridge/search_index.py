@@ -161,8 +161,22 @@ def normalized_thread_meta(thread: ThreadSummary) -> str:
     )
 
 
+# B207: 検索語数の上限。q= は語ごとに本文検索（hermes の2文字語 LIKE 全走査
+# ~40ms / opencode LIKE 等）を回すため、語数を制限しないと1リクエストの処理時間が
+# 語数に比例して伸びる。FastAPI のスレッドプール（既定40）を長時間占有すると
+# N1通知（/runs）・N2キュー（/queue）の応答まで遅れる。
+# 実DBコピー実測（in-process・ヒットキャッシュクリア後）: 2文字日本語語の q= が
+# 8語 481ms / 20語 1108ms / 40語 3392ms / 60語 4615ms（URL は179文字）。
+# 検索は AND なので、8語を超える部分は絞り込みに実質寄与しない。先頭8語だけを
+# 使う（順序・重複除去は従来どおり）。
+MAX_QUERY_TERMS = 8
+
+
 def parse_query_terms(q: str) -> List[str]:
-    """Parse query terms from text, removing duplicates while preserving order."""
+    """Parse query terms from text, removing duplicates while preserving order.
+
+    語数は MAX_QUERY_TERMS で打ち切る（9語目以降は検索に使わない）。
+    """
     normalized = normalize_text(q)
     terms = re.split(r"\s+", normalized)
     # Remove empty strings and deduplicate while preserving order
@@ -172,6 +186,8 @@ def parse_query_terms(q: str) -> List[str]:
         if term and term not in seen:
             result.append(term)
             seen.add(term)
+            if len(result) >= MAX_QUERY_TERMS:
+                break
     return result
 
 def extract_snippet(text: str, terms: List[str], radius_before: int = 30, radius_after: int = 55) -> str:
@@ -1038,6 +1054,11 @@ def search_thread_matches(
         for tid, content in body_hits.items():
             if tid not in best_body_hit or len(content) > len(best_body_hit[tid]):
                 best_body_hit[tid] = content
+
+        # B207: AND 検索なので、交差が空になった後の語は一致を増やせない。
+        # 残りの語の本文検索（2文字語で1語あたり数十ms）を打ち切る。
+        if not matched_ids:
+            break
 
     return ThreadSearchMatches(terms, matched_ids, best_body_hit)
 
