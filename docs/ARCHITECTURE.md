@@ -372,6 +372,10 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
   通知対象から落ちていた（実測: 3本実行で `finished_only` が total=1）。履歴化して3件返るようにした。
 - ポーリング: 待機時は WorkManager の定期ワーカー15分間隔。実行中 run を観測している間だけ
   120秒後に単発ワーカーを積む（`ExistingWorkPolicy.REPLACE` で1本に集約、`Mutex` で直列化）。
+- B173: 追いかけワーカーは active run 一覧の取得に失敗すると（`active == null`）、
+  `fastFollowUpDelaySeconds(0)` で2分追いかけを積まず15分定期まで通知が遅れていた。
+  取得失敗時は前回スナップショットの実行中スレッド数を引き継ぐ
+  （`activeRunCountForFollowUp`、取得成功時は実際の件数だけを使う）。
 - 重複抑止: `thread_id + finished_at(ms)` を一意キーにし、watermark でも二重通知を防ぐ。
   初回は `baselineSet` を永続化して通知せず基準合わせだけ行う（インストール直後の一斉通知を防ぐ）。
 - 抑制: アプリが前面、または画面点灯中（`PowerManager.isInteractive`）は通知しない。抑制時も watermark は前進する。

@@ -152,6 +152,14 @@ fun offlineBaseline(
 fun fastFollowUpDelaySeconds(activeRunCount: Int): Long? =
     if (activeRunCount > 0) FAST_FOLLOW_UP_SECONDS else null
 
+/**
+ * 次の追いかけ観測を積むかの実効的な実行中 run 数。
+ * active 取得に失敗（null）した時に 0 へ落とすと、実行中なのに2分追いかけが
+ * 積まれず次の15分定期まで完了通知が遅れる。前回スナップショットの数を引き継ぐ。
+ */
+fun activeRunCountForFollowUp(activeRunCount: Int?, previousActiveCount: Int): Int =
+    activeRunCount ?: previousActiveCount
+
 /** 実行中がある間の追いかけ間隔。WorkManager の定期最短15分を待たずに終了を拾う。 */
 const val FAST_FOLLOW_UP_SECONDS: Long = 120L
 

@@ -102,7 +102,11 @@ class RunWatchWorker(
             baselineSet = true
         )
 
-        fastFollowUpDelaySeconds(active?.runs?.size ?: 0)?.let { delay ->
+        val activeCount = activeRunCountForFollowUp(
+            activeRunCount = active?.runs?.size,
+            previousActiveCount = snapshot.activeThreadIds.size
+        )
+        fastFollowUpDelaySeconds(activeCount)?.let { delay ->
             RunWatchScheduler.scheduleFastFollowUp(applicationContext, delay)
         }
         return Result.success()

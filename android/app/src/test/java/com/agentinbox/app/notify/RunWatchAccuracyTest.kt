@@ -87,6 +87,18 @@ class RunWatchAccuracyTest {
     }
 
     @Test
+    fun activeFetchFailureKeepsFastFollowUpForKnownRunningThreads() {
+        // active 取得が失敗（null）しても、前回観測で実行中だったスレッドがあれば
+        // 2分追いかけを止めない（15分定期まで通知が遅れるのを防ぐ）。
+        assertEquals(1, activeRunCountForFollowUp(activeRunCount = null, previousActiveCount = 1))
+        assertEquals(2, activeRunCountForFollowUp(activeRunCount = null, previousActiveCount = 2))
+        assertEquals(0, activeRunCountForFollowUp(activeRunCount = null, previousActiveCount = 0))
+        // 取得成功時は実際の値だけを使う（減った実行中は増やさない）
+        assertEquals(0, activeRunCountForFollowUp(activeRunCount = 0, previousActiveCount = 3))
+        assertEquals(1, activeRunCountForFollowUp(activeRunCount = 1, previousActiveCount = 3))
+    }
+
+    @Test
     fun watermarkIsPassedToBridgeAsEpochSeconds() {
         assertEquals(1_797_123_600.0, watermarkSinceSeconds(1_797_123_600_000L), 0.0005)
         assertEquals(0.0, watermarkSinceSeconds(0L), 0.0)
