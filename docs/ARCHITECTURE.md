@@ -657,6 +657,26 @@ try/except の外にあった。ログを開けない状況（`<safe_id>.log` �
   （dispatch のログ失敗で残骸0[hermes/opencode]、create_session のログ失敗で残骸0[hermes/opencode]、
   正常経路は従来どおり dispatch でき終了後に一時ファイルが消える）
 
+## cancel 後のライブ追跡を一発の観測で判断しない（B200）
+
+`/cancel` は走っている run を止めるだけで、キューに積まれた次の指示は reaper が
+そのまま dispatch する。B115 で cancel 後のライブ追跡再開を入れたが、再開の可否は
+`shouldResumeTrackingAfterCancel(run?.running, queue?.total)` の一発の観測で決めていた。
+
+- bridge の `pump` はキュー項目を先頭から pop してから `_active_procs`/`_runs` へ登録する。
+  その間は `GET /threads/{id}/run` が `running=false`、`GET /threads/{id}/queue` が
+  `total=0` を返す（dispatch 実測 0.5〜2.3ms。0.5 秒に拡大したプローブでは 49 サンプル中
+  20 サンプルが該当し、その直後にキュー項目が実行された）
+- `/run`・`/queue` の取得失敗（null）も同じく「空」と判定され、追跡を再開しなかった
+- 結果: 「止めたのに指示が裏で走り、進捗・停止・完了が画面に出ない」状態が残る
+
+- `cancelTrackingPlan(runRunning, queuedCount)` を追加。`startTracking` は常に true
+  （何も走っていなければ poll が3回の空観測で終了する）、`optimisticRunning` だけを
+  観測結果で切り替える
+- `resumeTrackingAfterCancel` は plan を使い、楽観的な実行中表示は
+  `optimisticRunning` の時だけ行う。追跡開始は常に行う
+- テスト: Android JUnit `CancelTrackingPlanTest` 3件
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。

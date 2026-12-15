@@ -37,7 +37,7 @@ import com.agentinbox.app.data.isRunActiveForThread
 import com.agentinbox.app.data.shouldQueueAfterReplyConflict
 import com.agentinbox.app.data.shouldKeepPolling
 import com.agentinbox.app.data.replyPollDeadlineAfterObservation
-import com.agentinbox.app.data.shouldResumeTrackingAfterCancel
+import com.agentinbox.app.data.cancelTrackingPlan
 import com.agentinbox.app.data.shouldResumeTrackingAfterQueueCancel
 import com.agentinbox.app.data.ThreadStatsResponse
 import com.agentinbox.app.data.ThreadSummary
@@ -1616,7 +1616,11 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
      *
      * 従来は cancel 成功で `replyPollJob` を止めたまま再開しなかったため、キューが続いても
      * 画面は idle のままで、進捗・停止・完了のどれも更新されなかった（実測: bridge は
-     * cancel 後も残り2件を順に実行し終了履歴3件）。run/queue が取れない時は何もしない。
+     * cancel 後も残り2件を順に実行し終了履歴3件）。B200: 再開の可否を一発の観測結果で
+     * 決めると、bridge がキュー項目を pop してから run を登録するまでの窓（/run は
+     * running=false・/queue は total=0）や取得失敗（null）で追跡を失う。追跡は常に開始し
+     * （何も走っていなければ poll が3回の空観測で終了する）、楽観的な実行中表示だけを
+     * 観測結果で切り替える。
      */
     private fun resumeTrackingAfterCancel(threadId: String) {
         val auth = _uiState.value.auth ?: return
@@ -1636,22 +1640,26 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     threadId = threadId
                 )
             }.getOrNull()
-            if (!shouldResumeTrackingAfterCancel(run?.running, queue?.total)) return@launch
             if (_uiState.value.selectedThreadId != threadId) return@launch
+            // B200: 一発の観測で「何も走っていない」と判断しない（dispatch 窓・取得失敗で
+            // キュー項目を見失う）。追跡は常に開始し、楽観的な実行中表示だけを観測で決める。
+            val plan = cancelTrackingPlan(run?.running, queue?.total)
             _uiState.update { state ->
                 state.copy(
                     runStatus = run ?: state.runStatus,
                     queue = queue ?: state.queue,
-                    // キューが続くなら実行中表示に戻す（cancel 時の楽観的な idle を上書き）
-                    selectedDetail = state.selectedDetail?.let { d ->
+                    // 観測で実行中/キュー残がある時だけ実行中表示に戻す（cancel 時の idle を上書き）
+                    selectedDetail = if (plan.optimisticRunning) state.selectedDetail?.let { d ->
                         if (d.id == threadId) d.copy(status = "running") else d
-                    },
-                    threads = state.threads.map { t ->
+                    } else state.selectedDetail,
+                    threads = if (plan.optimisticRunning) state.threads.map { t ->
                         if (t.id == threadId) t.copy(status = "running") else t
-                    }
+                    } else state.threads
                 )
             }
-            startReplyPolling(threadId, _uiState.value.selectedDetail?.messages?.size ?: 0)
+            if (plan.startTracking) {
+                startReplyPolling(threadId, _uiState.value.selectedDetail?.messages?.size ?: 0)
+            }
         }
     }
 

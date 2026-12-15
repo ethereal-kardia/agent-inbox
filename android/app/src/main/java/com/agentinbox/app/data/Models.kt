@@ -678,9 +678,37 @@ fun replyPollDeadlineAfterObservation(
  *
  * run / queue の取得に失敗した項目は null。run が生きているか、キューが残っていれば再開する
  * （両方不明なら再開しない＝従来動作）。
+ *
+ * B200: この判定は「いま実行中/キュー残として表示し、楽観的に実行中表示へ戻すか」にだけ使う。
+ * ライブ追跡を始めるかどうかの門には使えない（[cancelTrackingPlan] を参照）。
  */
 fun shouldResumeTrackingAfterCancel(runRunning: Boolean?, queuedCount: Int?): Boolean =
     runRunning == true || (queuedCount ?: 0) > 0
+
+/**
+ * cancel 成功後のライブ追跡の扱い（N2/B200）。
+ *
+ * `resumeTrackingAfterCancel` は従来 `shouldResumeTrackingAfterCancel(run?.running, queue?.total)`
+ * が false なら追跡を再開しなかった。しかしこの一発の観測は「何も走っていない」ことを保証しない:
+ * - bridge の `pump` はキュー項目を先頭から pop してから `_active_procs`/`_runs` に登録するため、
+ *   その間（実測 0.5〜2.3ms、0.5 秒に拡大したプローブでは 49 サンプル中 20 サンプルが該当）は
+ *   `/run` が running=false、`/queue` が total=0 を返す。その直後に項目は実行される。
+ * - `/run` や `/queue` の取得が一時的に失敗すると null になり、`(false, 0)` と同じ判定になる
+ *   （既存テスト bothUnknownDoesNotStartPolling が「再開しない」を固定していた）。
+ * 追跡を始めても、実際に何も走っていなければ poll は3回の空観測で終了する（追加コストは
+ * 最大3ポーリング）。取りこぼすと「止めたのに指示が裏で走り、進捗・停止・完了が画面に出ない」
+ * 状態が続くため、開始は常に true に倒し、楽観的な実行中表示だけを観測結果で切り替える。
+ */
+data class CancelTrackingPlan(
+    val startTracking: Boolean,
+    val optimisticRunning: Boolean
+)
+
+fun cancelTrackingPlan(runRunning: Boolean?, queuedCount: Int?): CancelTrackingPlan =
+    CancelTrackingPlan(
+        startTracking = true,
+        optimisticRunning = shouldResumeTrackingAfterCancel(runRunning, queuedCount)
+    )
 
 /**
  * キュー項目の取り消し応答（`removed`）から、ライブ追跡を始めるべきかを判定する（N2）。

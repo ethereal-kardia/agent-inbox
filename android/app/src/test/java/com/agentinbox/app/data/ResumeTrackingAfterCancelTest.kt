@@ -49,7 +49,8 @@ class ResumeTrackingAfterCancelTest {
 
     @Test
     fun bothUnknownDoesNotStartPolling() {
-        // 両方失敗＝判定不能。従来動作（追跡しない）に倒す
+        // 両方失敗＝判定不能。表示用の shouldResumeTrackingAfterCancel は false（B200 以降、
+        // ライブ追跡の開始可否は cancelTrackingPlan が常に true で決める）
         assertFalse(shouldResumeTrackingAfterCancel(runRunning = null, queuedCount = null))
     }
 
