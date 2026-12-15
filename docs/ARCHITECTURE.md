@@ -158,7 +158,9 @@ readonly の `-t` には **`vision` を入れてはいけない**（B122）。he
 - `GET /api/v1/threads/{id}/queue`: `items`（`position` は1始まり）/ `total` / `running`。
 - `DELETE /api/v1/threads/{id}/queue/{item_id}`: 未 dispatch の1件だけ取り消す（実行中 run には影響しない）。
   `removed=false` / `status="not_found"` は既に dispatch 決定済みか存在しない（B76）。
-- 空本文は 400、未知スレッドは 404、エージェントのバイナリが無い等の起動失敗は 503。
+- 空本文は 400、未知スレッドは 404、エージェントのバイナリが無い・実行できない等の起動失敗は 503
+  （B161: `Popen` の失敗は `FileNotFoundError` だけでなく `PermissionError` 等の `OSError` も 503。以前は
+  未処理の 500 に化けていた）。
 - 順序は積んだ順（FIFO）。run 終了時に reaper が次を pump する。スレッド単位ロックで
   「実行中判定 → spawn」を直列化し、reply 経由と競合しても二重起動しない。
 - 永続化: `run_queue` テーブル（`id`, `thread_id`, `message`, `created_at`, `thread_json`）。

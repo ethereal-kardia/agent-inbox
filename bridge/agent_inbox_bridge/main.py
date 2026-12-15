@@ -1552,7 +1552,9 @@ def reply_to_thread(
         raise HTTPException(status_code=400, detail=str(e))
     except NotImplementedError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except FileNotFoundError as e:
+    except OSError as e:
+        # 起動失敗は 503（FileNotFoundError だけだと、実行権限の無いバイナリ等の
+        # PermissionError が未処理の 500 に化けていた）
         raise HTTPException(status_code=503, detail=str(e))
     policy_info = ReplyDispatcher.last_policy_info(thread_id)
     return ThreadReplyResponse(
@@ -1629,7 +1631,8 @@ def enqueue_thread_message(
         raise HTTPException(status_code=400, detail=str(e))
     except NotImplementedError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except FileNotFoundError as e:
+    except OSError as e:
+        # spawn 失敗は 503（PermissionError 等も FileNotFoundError と同じ扱い）
         raise HTTPException(status_code=503, detail=str(e))
     total = RunQueue.count(thread_id)
     # B73: pump は先頭から順に試すので、pid が返っても「今回積んだ項目」が走ったとは限らない
@@ -1865,7 +1868,8 @@ def create_thread(
         raise HTTPException(status_code=400, detail=str(e))
     except NotImplementedError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except FileNotFoundError as e:
+    except OSError as e:
+        # spawn 失敗は 503（PermissionError 等も FileNotFoundError と同じ扱い）
         raise HTTPException(status_code=503, detail=str(e))
     _remember_default_agent(req.agent)
     if req.exec_policy != "yolo":
