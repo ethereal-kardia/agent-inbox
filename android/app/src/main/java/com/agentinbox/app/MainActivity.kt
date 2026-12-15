@@ -334,8 +334,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val threadId = intent?.getStringExtra("thread_id")
-        if (!threadId.isNullOrBlank()) {
+        // B177: extra を消さないと Activity 再生成で同じ launch Intent が再配信され、
+        // ユーザーが別スレッドへ移動済みでも通知タップ時のスレッドへ引き戻される。
+        val threadId = consumeThreadIdExtra(
+            read = { intent?.getStringExtra("thread_id") },
+            clear = { intent?.removeExtra("thread_id") }
+        )
+        if (threadId != null) {
             viewModel.selectThread(threadId)
         }
         val incoming = extractIncomingShare(intent) ?: return

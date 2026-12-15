@@ -451,6 +451,18 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
 - 観測に失敗し続けて `continue` する間は期限が延びないので、無限ポーリングにはならない。
 - テスト: `android/app/src/test/java/com/agentinbox/app/data/ReplyPollDeadlineTest.kt`（4件）。
 
+## 通知タップの `thread_id` extra 消費（B177）
+
+通知/ウィジェットのタップ Intent は `thread_id` extra を MainActivity に渡す。従来は
+`getStringExtra("thread_id")` で読むだけで extra を消していなかった。Android は Activity の
+再生成（未宣言の設定変更＝uiMode/フォントサイズ、プロセス死亡からの復元等）で同じ launch Intent を
+`onCreate` に再配信するため、通知で開いたスレッド→別スレッドへ移動→再生成で再び通知時の
+スレッドへ引き戻されていた（manifest の `configChanges` は orientation/screenSize 系のみ）。
+
+- `consumeThreadIdExtra(read, clear)` で読んだ直後に必ず `removeExtra("thread_id")` する
+  （空/空白は選択せず消すだけ）。`onCreate` / `onNewIntent` の両経路が同じヘルパーを通る。
+- テスト: `android/app/src/test/java/com/agentinbox/app/IntentThreadIdHelperTest.kt`（3件）。
+
 ## 実行中 run の見え方（adopted も含む）（B78）
 
 `GET /api/v1/runs` と `GET /api/v1/threads/{id}/run` は、`_active_procs` / `_runs`（Popen を持つ run）

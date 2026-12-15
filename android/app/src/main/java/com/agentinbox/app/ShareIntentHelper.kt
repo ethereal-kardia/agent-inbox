@@ -42,6 +42,20 @@ fun buildSharePreviewSummary(text: String?, maxLength: Int = 120): String {
     return normalized.take(maxLength - 1).trimEnd() + "…"
 }
 
+/**
+ * 通知/ウィジェットのタップで渡される `thread_id` extra を1回だけ消費する（B177）。
+ *
+ * `getStringExtra` で読むだけだと extra が launch Intent に残る。Activity が
+ * 再生成される（uiMode/フォントサイズ変更・プロセス死亡からの復元等）と
+ * 同じ Intent が onCreate に再配信され、再び前の通知スレッドへ引き戻される。
+ * 読んだら必ず消す。空/空白は選択しない（消すだけ）。
+ */
+fun consumeThreadIdExtra(read: () -> String?, clear: () -> Unit): String? {
+    val raw = read()
+    clear()
+    return raw?.trim()?.takeIf { it.isNotEmpty() }
+}
+
 @Suppress("DEPRECATION")
 fun extractIncomingShare(intent: Intent?): IncomingShare? {
     if (intent == null) return null
