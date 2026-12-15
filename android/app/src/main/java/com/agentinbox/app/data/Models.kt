@@ -682,6 +682,19 @@ fun replyPollDeadlineAfterObservation(
 fun shouldResumeTrackingAfterCancel(runRunning: Boolean?, queuedCount: Int?): Boolean =
     runRunning == true || (queuedCount ?: 0) > 0
 
+/**
+ * キュー項目の取り消し応答（`removed`）から、ライブ追跡を始めるべきかを判定する（N2）。
+ *
+ * bridge の `DELETE .../queue/{item_id}` は、項目が既に dispatch 決定済み
+ * （pump が先頭を原子的に確保した後・B76）だと `removed=false / status="not_found"` を返す。
+ * このとき指示はもう走っている（`/threads/{id}/run` は running=true、実測あり）。
+ * アプリがこれを「消えた」と扱うと、走っている run の進捗・停止・完了が画面に出ないまま
+ * 「取り消せた」と見える（B115 の cancel 後と同じ穴）。`removed=false` は追跡を始める。
+ * なお dispatch 決定の直後は run がまだ `/run` に現れない窓があるため、この判定は
+ * `shouldResumeTrackingAfterCancel(false, 0)` に頼らず無条件に追跡を始める必要がある。
+ */
+fun shouldResumeTrackingAfterQueueCancel(removed: Boolean): Boolean = !removed
+
 /** キュー表示用の1行プレビュー（長すぎる指示は折る）。 */
 fun queuePreview(message: String, limit: Int = 60): String {
     val oneLine = message.replace(Regex("\\s+"), " ").trim()

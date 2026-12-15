@@ -599,6 +599,26 @@ B186 で内部通知を返すようになった `notification` が列挙に無�
   （`?role=notification` が200で通知1件 / `?role=user` が引用発言+通常発言の2件のみ /
   `?role=bogus` は従来どおり422）
 
+## キュー項目の取り消しが「既に dispatch 決定済み」の挿話（B188）
+
+`DELETE /api/v1/threads/{id}/queue/{item_id}` は、項目がまだキューに残っていれば
+`removed=true` で消えるが、既に pump が先頭を原子的に確保した後（B76）は
+`removed=false / status="not_found"` を返す。この時点で指示はもう走っており、
+`GET /threads/{id}/run` は `running=true` になる（隔離 bridge 実測: 1本目終了後に reaper が
+2本目を dispatch → DELETE が `removed=false`、直後の `/run` が `running=true`）。
+
+Android の `cancelQueueItem` はこの応答を無視し、成功なら常にローカルキューの表示から
+項目を消していた。結果、実際には走っている run の進捗・停止・完了が画面に出ないまま
+「取り消せた」と見えていた（B115 の cancel 後と同じ穴）。
+
+- `shouldResumeTrackingAfterQueueCancel(removed) = !removed` を追加（`removed=false` は
+  追跡を始める。dispatch 決定直後は `/run` にまだ現れない窓があるので、
+  `shouldResumeTrackingAfterCancel(false, 0)` に頼らず無条件に追跡する）
+- `cancelQueueItem` は `removed=false` の時だけ、実行中表示へ戻し・`refreshQueue` で
+  キューを取り直し・`startReplyPolling` でライブ追跡を再開する（`removed=true` は従来どおり）
+- テスト: Android JUnit `QueueCancelTrackingTest` 3件、bridge 契約固定
+  `test_queue_cancel_dispatched_contract.py` 1件
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。

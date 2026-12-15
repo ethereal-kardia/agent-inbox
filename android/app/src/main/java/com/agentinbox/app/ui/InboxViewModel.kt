@@ -38,6 +38,7 @@ import com.agentinbox.app.data.shouldQueueAfterReplyConflict
 import com.agentinbox.app.data.shouldKeepPolling
 import com.agentinbox.app.data.replyPollDeadlineAfterObservation
 import com.agentinbox.app.data.shouldResumeTrackingAfterCancel
+import com.agentinbox.app.data.shouldResumeTrackingAfterQueueCancel
 import com.agentinbox.app.data.ThreadStatsResponse
 import com.agentinbox.app.data.ThreadSummary
 import com.agentinbox.app.data.UnauthorizedException
@@ -1301,6 +1302,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         val auth = _uiState.value.auth ?: return
         val threadId = _uiState.value.selectedThreadId ?: return
         if (_uiState.value.cancellingQueueItemId != null) return
+        val initialMessageCount = _uiState.value.selectedDetail?.messages?.size ?: 0
         viewModelScope.launch {
             _uiState.update { it.copy(cancellingQueueItemId = itemId, errorMessage = null) }
             runCatching {
@@ -1310,7 +1312,28 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     threadId = threadId,
                     itemId = itemId
                 )
-            }.onSuccess {
+            }.onSuccess { res ->
+                if (shouldResumeTrackingAfterQueueCancel(res.removed)) {
+                    // B188: bridge は既に dispatch 決定済みの項目（B76）に removed=false /
+                    // not_found を返す＝指示はもう走っている。ローカルのキューから黙って
+                    // 消して「取り消せた」と見せると、走っている run の進捗・停止・完了が
+                    // 画面に出ない（B115 と同じ穴）。実行中表示に戻し、キューを取り直して
+                    // ライブ追跡を始める。
+                    _uiState.update { state ->
+                        state.copy(
+                            cancellingQueueItemId = null,
+                            selectedDetail = state.selectedDetail?.let { d ->
+                                if (d.id == threadId) d.copy(status = "running") else d
+                            },
+                            threads = state.threads.map { t ->
+                                if (t.id == threadId) t.copy(status = "running") else t
+                            }
+                        )
+                    }
+                    refreshQueue(threadId)
+                    startReplyPolling(threadId, initialMessageCount)
+                    return@onSuccess
+                }
                 _uiState.update { state ->
                     val current = state.queue
                     val remaining = current?.items?.filterNot { it.id == itemId } ?: emptyList()
