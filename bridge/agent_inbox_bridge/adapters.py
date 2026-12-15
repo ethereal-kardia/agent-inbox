@@ -1801,6 +1801,11 @@ class ReplyDispatcher:
     _last_runs: Dict[str, RunRecord] = {}
     # 直近 dispatch で実際に適用したポリシー（API レスポンス用）
     _policy_info: Dict[str, dict] = {}
+    # B160: 新規作成（POST /threads）の初回プロンプトで適用した実効ポリシー。
+    # 作成直後はスレッドIDが無いので thread_id ではなく pid をキーにする
+    # （202 レスポンスで「要求通りか・降格したか」を返すため）。
+    _create_policy_info: Dict[int, dict] = {}
+    CREATE_POLICY_INFO_TTL = 3600.0
     # B55: 再起動前から生きている run の pid（thread_id -> pid）
     _adopted: Dict[str, int] = {}
     # B72: 引き継いだ run の終了監視スレッドを二重に立てないための記録（thread_id -> pid）
@@ -2246,6 +2251,20 @@ class ReplyDispatcher:
     def last_policy_info(cls, thread_id: str) -> dict:
         with cls._lock:
             return dict(cls._policy_info.get(thread_id) or {})
+
+    @classmethod
+    def last_create_policy_info(cls, pid: int) -> dict:
+        """新規作成（create_session）で適用した実効ポリシー（pid キー・B160）。"""
+        key = int(pid)
+        now = time.time()
+        with cls._lock:
+            for old_pid, entry in list(cls._create_policy_info.items()):
+                if now - float(entry.get("_ts", 0.0)) > cls.CREATE_POLICY_INFO_TTL:
+                    cls._create_policy_info.pop(old_pid, None)
+            entry = cls._create_policy_info.get(key)
+            if not entry:
+                return {}
+            return {k: v for k, v in entry.items() if k != "_ts"}
 
     @classmethod
     def _adopted_record(cls, thread_id: str, pid: int) -> RunRecord:
@@ -3722,6 +3741,17 @@ class ReplyDispatcher:
                             cls._finalize_created_run(created_rec)
                         except Exception:
                             pass
+
+        # B160: 初回プロンプトに実際に適用したポリシーを 202 レスポンス用に残す。
+        # agy/opencode の standard は readonly へ降格するので、要求値と実効値を
+        # 両方返さないと「標準のつもりが全権限で走った/OFFで走った」が判別できない。
+        with cls._lock:
+            cls._create_policy_info[proc.pid] = {
+                "requested_exec_policy": normalize_exec_policy(exec_policy),
+                "exec_policy": effective_policy,
+                "policy_note": policy_note or None,
+                "_ts": time.time(),
+            }
 
         threading.Thread(target=_reap, daemon=True).start()
         return proc.pid

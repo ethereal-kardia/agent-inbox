@@ -61,6 +61,7 @@ def _reset_run_queue_state():
             ReplyDispatcher._created_failed.clear()
             # B102: adopted run の終了記録済み pid（テスト間で漏らさない）
             ReplyDispatcher._adopted_exit_recorded.clear()
+            ReplyDispatcher._create_policy_info.clear()
 
     _clear()
     yield

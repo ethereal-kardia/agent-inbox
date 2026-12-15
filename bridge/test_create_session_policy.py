@@ -108,3 +108,70 @@ def test_create_thread_api_applies_readonly_policy(client, tmp_path, monkeypatch
     argv = _wait_argv(argv_file)
     assert "-t" in argv
     assert "--yolo" not in argv
+
+
+def test_create_thread_api_reports_downgrade_for_standard(client, tmp_path, monkeypatch):
+    """B47: deny 手段が無い CLI の standard 降格を、初回作成の API レスポンスでも返す。
+
+    従来はログにしか `policy=readonly note=...` を残しておらず、202 の本文は
+    requested=standard のまま実際は readonly（--mode plan）で走ったことが呼び出し側に
+    伝わらなかった（返信 /reply は requested_exec_policy / exec_policy / policy_note を返す）。
+    """
+    headers = _get_auth_headers(client)
+    argv_file = str(tmp_path / "argv_agy_std.txt")
+    monkeypatch.setenv("ARGV_OUT", argv_file)
+    monkeypatch.setenv("AGENT_INBOX_REPLY_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("AGY_BIN", _fake_bin(tmp_path, "agy", argv_file))
+
+    r = client.post(
+        "/api/v1/threads",
+        headers=headers,
+        json={"agent": "agy", "prompt": "inspect repo", "exec_policy": "standard"},
+    )
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert body["requested_exec_policy"] == "standard"
+    assert body["exec_policy"] == "readonly"
+    assert "downgraded to readonly" in (body.get("policy_note") or "")
+
+    argv = _wait_argv(argv_file)
+    assert "--mode" in argv and "plan" in argv
+    assert "--dangerously-skip-permissions" not in argv
+
+
+@pytest.mark.parametrize(
+    "policy,expected,expected_note",
+    [("yolo", "yolo", None), ("standard", "standard", None), ("readonly", "readonly", None)],
+)
+def test_create_thread_api_reports_hermes_policy(client, tmp_path, monkeypatch, policy, expected, expected_note):
+    """hermes は降格なし。要求したポリシーがそのまま効いたことを 202 本文で返す。"""
+    headers = _get_auth_headers(client)
+    argv_file = str(tmp_path / f"argv_hermes_{policy}.txt")
+    monkeypatch.setenv("ARGV_OUT", argv_file)
+    monkeypatch.setenv("AGENT_INBOX_REPLY_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("HERMES_BIN", _fake_bin(tmp_path, "hermes", argv_file))
+
+    r = client.post(
+        "/api/v1/threads",
+        headers=headers,
+        json={"agent": "hermes", "prompt": "hello", "exec_policy": policy},
+    )
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert body["requested_exec_policy"] == policy
+    assert body["exec_policy"] == expected
+    assert body.get("policy_note") == expected_note
+
+
+def test_create_session_policy_info_lookup(tmp_path, monkeypatch):
+    """create_session が実効ポリシーを pid 単位で残し、未知 pid は空を返す。"""
+    argv_file = str(tmp_path / "argv_open_std.txt")
+    _set_bins(tmp_path, monkeypatch, argv_file)
+    ReplyDispatcher._create_policy_info.clear()
+
+    pid = ReplyDispatcher.create_session("opencode", "hello", exec_policy="standard")
+    info = ReplyDispatcher.last_create_policy_info(pid)
+    assert info["requested_exec_policy"] == "standard"
+    assert info["exec_policy"] == "readonly"
+    assert "downgraded to readonly" in info["policy_note"]
+    assert ReplyDispatcher.last_create_policy_info(pid + 999999) == {}

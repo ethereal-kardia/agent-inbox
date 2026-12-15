@@ -188,6 +188,10 @@ class ThreadCreateResponse(BaseModel):
     status: Literal["accepted"] = "accepted"
     pid: int
     queued_at: str
+    # B160: 初回プロンプトで実際に適用したポリシー（/reply と同じ契約）
+    exec_policy: str = "yolo"
+    requested_exec_policy: str = "yolo"
+    policy_note: Optional[str] = None
 
 class ModelOption(BaseModel):
     id: str

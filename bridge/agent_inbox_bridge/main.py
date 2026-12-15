@@ -1879,11 +1879,15 @@ def create_thread(
         get_state_store().add_pending_exec_policy(
             req.agent, req.workspace or "", req.exec_policy, known_recent, run_pid=pid
         )
+    policy_info = ReplyDispatcher.last_create_policy_info(pid)
     return ThreadCreateResponse(
         agent=req.agent,
         status="accepted",
         pid=pid,
         queued_at=datetime.now(timezone.utc).isoformat(),
+        exec_policy=policy_info.get("exec_policy", req.exec_policy),
+        requested_exec_policy=policy_info.get("requested_exec_policy", req.exec_policy),
+        policy_note=policy_info.get("policy_note"),
     )
 @app.post("/api/v1/uploads", response_model=UploadResponse)
 async def upload_file(
