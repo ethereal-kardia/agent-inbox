@@ -4002,11 +4002,16 @@ class RunQueue:
                 return False
             for idx, entry in enumerate(entries):
                 if entry.id == item_id:
+                    # B163: 永続行の削除を先に確定してからメモリから外す。
+                    # 逆順だと DB 削除が失敗（読み取り専用・ロック競合等）した時に
+                    # メモリだけ消えて 500 を返し、再起動で取り消したはずの指示が
+                    # キューに復活して実行される（実測: readonly DB で remove →
+                    # memory 1件 / DB 2行 → 再起動後 2件）。
+                    if cls._store is not None:
+                        cls._store.delete_run_queue_item(item_id)
                     entries.pop(idx)
                     if not entries:
                         cls._items.pop(thread_id, None)
-                    if cls._store is not None:
-                        cls._store.delete_run_queue_item(item_id)
                     return True
         return False
 
@@ -4023,7 +4028,15 @@ class RunQueue:
                 if not entries:
                     cls._items.pop(thread_id, None)
         if cls._store is not None:
-            cls._store.delete_run_queue_item(item_id)
+            try:
+                cls._store.delete_run_queue_item(item_id)
+            except Exception as exc:
+                # B163: 項目はもうメモリから外れている。ここで例外を漏らすと
+                # キュー処理が途中で止まり、DB にだけ行が残る。
+                print(
+                    f"[run_queue] failed to delete persisted item {item_id} on {thread_id}: {exc}",
+                    flush=True,
+                )
 
     @classmethod
     def pump(cls, thread: ThreadSummary) -> Optional[int]:
@@ -4073,7 +4086,18 @@ class RunQueue:
                     if not entries:
                         cls._items.pop(thread.id, None)
                 if cls._store is not None:
-                    cls._store.delete_run_queue_item(item.id)
+                    try:
+                        cls._store.delete_run_queue_item(item.id)
+                    except Exception as exc:
+                        # B163: 先頭は既にメモリから確保済み。ここで例外を投げると
+                        # dispatch が走らず（指示が実行されない）、reaper 側は例外を
+                        # 握るので後続項目も誰も pump せず止まり、DB には行だけ残る
+                        # （実測: readonly DB で pump → OperationalError・dispatch 0 回・
+                        # memory から1件消失）。永続削除の失敗で処理を止めない。
+                        print(
+                            f"[run_queue] failed to delete persisted item {item.id} on {thread.id}: {exc}",
+                            flush=True,
+                        )
                 try:
                     return ReplyDispatcher.dispatch(cls._current_thread(item.thread), item.message)
                 except Exception as exc:

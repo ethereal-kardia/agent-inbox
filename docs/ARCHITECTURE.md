@@ -189,6 +189,14 @@ readonly の `-t` には **`vision` を入れてはいけない**（B122）。he
   `DELETE .../queue/{item_id}` が入ると `removed=true` を返しながら dispatch が続行し、
   「取り消したはずの指示が走る」競合があった（実測: remove=True かつ `run SHOULD-NOT-RUN` が実行）。
   確保後に届いた取り消しは `removed=false` / `not_found` になる（＝二重実行より「取り消し不能」を選ぶ）。
+- B163: キューの永続行（sqlite）削除が失敗した時の整合性:
+  - `RunQueue.remove()` は **先に** `run_queue` 行を消してからメモリから外す（失敗時は項目がキューに残る）。
+    逆順だと DB 削除失敗でメモリだけ消え、再起動で取り消した指示が復活する
+    （実測: readonly DB で memory 1件 / DB 2行 → 再起動後 2件）。
+  - `pump()` は dispatch 前の永続行削除失敗を記録して続行する（`[run_queue] failed to delete persisted
+    item ...`）。例外を投げると指示が実行されず、reaper が握り潰して後続も停止する
+    （実測: readonly DB で OperationalError・dispatch 0回・memory から1件消失）。
+  - `POST /queue` と `DELETE /queue/{item_id}` の `sqlite3.Error` は 503 で返す（以前は未処理 500）。
 - B72: 再起動で引き継いだ（adopted）run が走っているスレッドに後から積んだ場合も、
   run 終了時にキューが続行する。`pump()` は「実行中なので dispatch しない」判定をした時点で
   adopted pid があれば `watch_adopted_run()` の watcher を必ず登録する

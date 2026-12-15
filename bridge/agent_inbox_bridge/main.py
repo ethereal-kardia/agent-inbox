@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import ipaddress
 import subprocess
 import threading
@@ -1639,6 +1640,9 @@ def enqueue_thread_message(
         raise HTTPException(status_code=400, detail=str(e))
     except NotImplementedError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except sqlite3.Error as e:
+        # B163: キューの永続化（sqlite）失敗は再試行可能な 503 で返す。
+        raise HTTPException(status_code=503, detail=f"Failed to persist queue item: {e}")
     except OSError as e:
         # spawn 失敗は 503（PermissionError 等も FileNotFoundError と同じ扱い）
         raise HTTPException(status_code=503, detail=str(e))
@@ -1669,7 +1673,11 @@ def delete_thread_queue_item(
     """キューから1件取り消す（実行中 run や dispatch 済み項目には影響しない）。"""
     if _find_thread(thread_id) is None:
         raise HTTPException(status_code=404, detail="Thread not found")
-    removed = RunQueue.remove(thread_id, item_id)
+    try:
+        removed = RunQueue.remove(thread_id, item_id)
+    except sqlite3.Error as e:
+        # B163: 永続行の削除に失敗。メモリ側は触っていないので項目は残る。
+        raise HTTPException(status_code=503, detail=f"Failed to remove queued item: {e}")
     return ThreadQueueDeleteResponse(
         thread_id=thread_id,
         item_id=item_id,
