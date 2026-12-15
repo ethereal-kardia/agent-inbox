@@ -4108,10 +4108,21 @@ class RunQueue:
                 print(f"[run_queue] failed to purge dispatched rows: {exc}", flush=True)
             for row in store.list_run_queue_items():
                 try:
+                    if isinstance(row["created_at"], bool):
+                        raise ValueError("created_at is bool")
+                    float(row["created_at"])
                     thread = ThreadSummary.model_validate(json.loads(row["thread_json"]))
                 except Exception:
-                    # 壊れた行は捨てる（復元不能な項目で起動を止めない）
-                    store.delete_run_queue_item(row["id"])
+                    # B199: 壊れた行は捨てる（復元不能な項目で起動を止めない）。
+                    # 削除自体が失敗しても残りの行は復元する（従来は DB ロック等で
+                    # ここが例外になり attach 全体が中断して全キューを失っていた）。
+                    try:
+                        store.delete_run_queue_item(row["id"])
+                    except Exception as exc:
+                        print(
+                            f"[run_queue] failed to delete corrupt item {row['id']}: {exc}",
+                            flush=True,
+                        )
                     continue
                 item = QueueItem(
                     thread=thread,

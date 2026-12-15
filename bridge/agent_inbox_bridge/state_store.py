@@ -603,17 +603,32 @@ class StateStore:
         query += " ORDER BY created_at ASC, rowid ASC"
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(query).fetchall()
-        return [
-            {
-                "id": item_id,
-                "thread_id": thread_id,
-                "message": message,
-                "created_at": created_at,
-                "thread_json": thread_json,
-                "dispatched": int(dispatched or 0),
-            }
-            for item_id, thread_id, message, created_at, thread_json, dispatched in rows
-        ]
+        # B199: 1行の壊れた値（非数値の dispatched / created_at 等）でリスト全体が
+        # 例外になると、起動時の RunQueue.attach() が残りの正常な項目も復元できない
+        # （B197 と同じ方針で、壊れた行だけ読み飛ばして残りを返す）。
+        items: list[dict] = []
+        for item_id, thread_id, message, created_at, thread_json, dispatched in rows:
+            try:
+                if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+                    raise ValueError(f"created_at={created_at!r}")
+                if isinstance(dispatched, bool):
+                    raise ValueError(f"dispatched={dispatched!r}")
+                items.append({
+                    "id": item_id,
+                    "thread_id": thread_id,
+                    "message": message,
+                    "created_at": float(created_at),
+                    "thread_json": thread_json,
+                    "dispatched": int(dispatched or 0),
+                })
+            except (TypeError, ValueError):
+                print(
+                    f"[state] skip corrupt run_queue row id={item_id!r}: "
+                    f"created_at={created_at!r} dispatched={dispatched!r}",
+                    flush=True,
+                )
+                continue
+        return items
 
     def mark_run_queue_item_dispatched(self, item_id: str) -> bool:
         """dispatch を始める項目に既読の目印を付ける（B195）。
