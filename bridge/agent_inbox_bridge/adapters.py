@@ -3599,14 +3599,40 @@ class ReplyDispatcher:
             # 既存スレッドを「実行中」にして /reply を 409 にしたり、そのスレッドへ
             # 実行中表示を付ける。プロンプト完全一致の1本だけに束縛し、0本/複数なら
             # 束縛しない（次の一覧で再試行）。
-            if any(r.get("snapshot_missing") for r in recs):
-                if len(recs) != 1:
+            # B184: snapshot_missing は先にプロンプト完全一致の1本だけで解決し、
+            # 候補から外してから正常 rec を 1:1 照合で束縛する。混在時に
+            # 「len(recs) != 1」でエージェント全体を見送ると、正常な rec まで
+            # TTL(900s) の間 未束縛（/runs 非表示・二重 spawn・cancel不可・通知なし）
+            # になっていた。解決できない時だけ従来どおり全体を保留する。
+            missing_recs = [r for r in recs if r.get("snapshot_missing")]
+            if missing_recs:
+                if len(missing_recs) != 1:
                     continue
-                want = recs[0].get("prompt") or ""
-                cands = [
+                miss = missing_recs[0]
+                want = miss.get("prompt") or ""
+                exact = [
                     t for t in cands
                     if want and cls._first_user_text(agent, t) == want
                 ]
+                bindable = []
+                for t in exact:
+                    if miss.get("explicit_workspace") and t.workspace:
+                        if os.path.expanduser(miss["cwd"]) != os.path.expanduser(t.workspace):
+                            continue
+                    bindable.append(t)
+                if len(bindable) != 1:
+                    continue
+                cls._bind_created_run(miss, bindable[0])
+                cands = [t for t in cands if t.id != bindable[0].id]
+                recs = [r for r in recs if r is not miss]
+                if not recs:
+                    continue
+                known = set()
+                for rec in recs:
+                    known.update(rec["known_ids"])
+                with cls._lock:
+                    claimed = set(cls._created_claimed)
+                cands = [t for t in cands if t.id not in known and t.id not in claimed]
             # B111: 再起動後に復元した rec はスナップショットが無く候補が多い。候補が
             # 複数ある時は、CLIへ渡した一時クエリファイルのプロンプトと初回ユーザー
             # メッセージが完全一致するスレッドだけに絞る（別スレッドを「実行中」にして
