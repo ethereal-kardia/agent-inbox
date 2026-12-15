@@ -55,6 +55,9 @@ android/local.properties
 # Environment
 .env
 *.db
+*.db-shm
+*.db-wal
+*.db.bak*
 *.sqlite
 
 bridge/.venv/
