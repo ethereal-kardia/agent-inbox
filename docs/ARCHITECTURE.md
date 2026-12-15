@@ -121,6 +121,11 @@ flowchart TB
   現在は pending に作成プロンプトを保存し、追跡が無い場合は初回ユーザーメッセージが
   完全一致するスレッドだけに束縛する。一致が無く作成 run の pid も死んでいれば失敗作成と
   みなして pending を破棄する（pid が生存中はセッション出現を待って保留）。
+- **B171**: 同じく追跡が失われた後に、既読マーク等で `thread_states` に既定 `yolo` の行が
+  先に作られると、候補条件 `t.id not in known` から外れてプロンプト完全一致でも pending が
+  束縛されず破棄されていた（実測: 状態行 `yolo` を先に作る→一覧取得→`readonly` にならず
+  `yolo` のまま / pending 0）。現在はプロンプト完全一致の照合に限り、状態行が既にあっても
+  `exec_policy` が既定 `yolo` のスレッドを対象に含める（`readonly`/`standard` の明示指定は上書きしない）。
 - 未指定は `yolo`。返信・キュー項目は enqueue 時点のスレッド状態をスナップショットするが、
   キュー・再起動復元の dispatch は実行直前に `thread_states` の現在値を読み直す
   （積んだ後に `readonly` へ変更したのに古い `yolo` で走る穴を塞ぐ。`RunQueue._current_thread`、2026-12-13 修正）。

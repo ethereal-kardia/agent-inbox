@@ -503,8 +503,27 @@ def _bind_pending_exec_policies(store, threads: list[ThreadSummary]) -> None:
             prompt = item.get("prompt")
             if isinstance(prompt, str) and prompt.strip():
                 want_prompt = prompt.strip()
+                # B171: 状態行（既読マーク等で既定 yolo の行）が先に作られたスレッドは
+                # `t.id not in known` の候補から外れる。再起動で追跡を失った後でも
+                # プロンプト完全一致なら本人と特定できるので、既定ポリシーの状態行に
+                # 限って照合対象へ戻す（readonly/standard の明示指定は上書きしない）。
+                known_default = [
+                    t for t in threads
+                    if t.id in known
+                    and (known.get(t.id) or {}).get("exec_policy") in (None, DEFAULT_EXEC_POLICY)
+                    and t.agent == agent
+                    and t.id not in bound
+                    and t.id not in claimed_by_runs
+                    and (existed_set is None or t.id not in existed_set)
+                    and (not target_ws or (t.workspace or "").rstrip("/") == target_ws)
+                    and parse_epoch(t.updated_at) >= since
+                ]
                 exact = []
-                for t in candidates:
+                checked: set[str] = set()
+                for t in list(candidates) + known_default:
+                    if t.id in checked:
+                        continue
+                    checked.add(t.id)
                     try:
                         first_text = ReplyDispatcher._first_user_text(agent, t)
                     except Exception:

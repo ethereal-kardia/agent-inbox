@@ -160,3 +160,48 @@ def test_lost_tracking_binds_own_thread_by_prompt_match(client, tmp_path, monkey
     assert policies["hermes:own"] == "readonly"
     assert policies["hermes:unrelated"] == "yolo"
     assert _pending_count() == 0
+
+
+def test_lost_tracking_binds_own_thread_even_after_state_row_created(client, tmp_path, monkeypatch):
+    """状態行（既読などで既定 yolo の行）が先に出来ていても、プロンプト一致の元スレッドへ束縛する。
+
+    B171: 再起動で作成 run の追跡が失われた後、アプリが既読マーク等で thread_states に
+    行を作ると（exec_policy は既定 yolo）、pending の候補条件 `t.id not in known` から
+    外れてしまい、プロンプト完全一致でも束縛されず pending が破棄されていた。
+    ユーザーが readonly で作成したスレッドが、以後の /reply で --yolo 実行になる。
+    """
+    from agent_inbox_bridge.models import ThreadStatePatch
+    from agent_inbox_bridge.state_store import StateStore
+
+    headers = _get_auth_headers(client)
+    _install_fake_hermes(tmp_path, monkeypatch)
+
+    r = client.post(
+        "/api/v1/threads",
+        headers=headers,
+        json={
+            "agent": "hermes",
+            "prompt": "own-prompt",
+            "workspace": "/home/testuser",
+            "exec_policy": "readonly",
+        },
+    )
+    assert r.status_code == 202, r.text
+    _wait_created_exit(r.json()["pid"])
+
+    _clear_created_tracking()
+
+    now = time.time()
+    _insert_hermes_session("own", "/home/testuser", now)
+    _insert_hermes_user_message("own", "own-prompt", now)
+    # 既読マーク等で状態行が先に出来ている（exec_policy は既定 yolo）
+    store = StateStore(os.environ["AGENT_INBOX_STATE_DB"])
+    store.update_thread_state("hermes:own", ThreadStatePatch(unread=False))
+    assert _state_policy("hermes:own") == "yolo"
+
+    listed = client.get("/api/v1/threads?agent=hermes", headers=headers)
+    assert listed.status_code == 200
+    policies = {item["id"]: item["exec_policy"] for item in listed.json()["items"]}
+    assert policies["hermes:own"] == "readonly"
+    assert _state_policy("hermes:own") == "readonly"
+    assert _pending_count() == 0
