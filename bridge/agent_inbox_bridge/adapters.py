@@ -4169,22 +4169,37 @@ class RunQueue:
         キュー項目は enqueue 時点の ThreadSummary を保持するが、積んだ後に
         ポリシーを厳しく変更した場合は古い（緩い）ポリシーで走らせてはいけない。
         実行中 run 終了後の自動 dispatch も bridge 再起動後の recovery も
-        ここを通るので、dispatch 時点の値を正とする（現在の値を読めないときだけ
-        スナップショットにフォールバックする）。
+        ここを通るので、dispatch 時点の値を正とする。
+        B198: 読み取れないときは fail-closed で readonly に倒す。従来は enqueue 時点の
+        スナップショット（多くは緩い yolo）へフォールバックしており、DB ロック等の
+        一時的な読み取り失敗で「readonly に変更済みなのに --yolo で dispatch」する
+        fail-open になっていた（実測: sqlite OperationalError で policy=yolo）。
         """
         store = cls._store
         if store is None:
             return thread
         try:
             state = store.get_thread_state(thread.id)
-        except Exception:
-            return thread
+        except Exception as exc:
+            print(
+                f"[run_queue] policy lookup failed on {thread.id}; fail-closed to readonly: {exc}",
+                flush=True,
+            )
+            return cls._with_policy(thread, "readonly")
         if not state:
             return thread
-        current = normalize_exec_policy(state.get("exec_policy"))
-        if current == thread.exec_policy:
+        raw = state.get("exec_policy")
+        value = str(raw).strip().lower() if raw is not None else ""
+        # normalize_exec_policy は不明値を yolo に丸める（既定値互換）ため、
+        # 永続側の解釈不能な値はここで最小権限へ倒す（state_store と同じ方針）。
+        current = value if value in VALID_EXEC_POLICIES else "readonly"
+        return cls._with_policy(thread, current)
+
+    @classmethod
+    def _with_policy(cls, thread: ThreadSummary, policy: str) -> ThreadSummary:
+        if policy == thread.exec_policy:
             return thread
-        return thread.model_copy(update={"exec_policy": current})
+        return thread.model_copy(update={"exec_policy": policy})
 
     @classmethod
     def items(cls, thread_id: str) -> List[dict]:
