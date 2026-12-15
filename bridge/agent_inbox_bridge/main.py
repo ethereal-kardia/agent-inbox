@@ -145,6 +145,13 @@ async def lifespan(_app: FastAPI):
             print(f"[devices] auto-pruned {pruned['pruned_count']} unused devices", flush=True)
     except Exception as exc:
         print(f"[devices] auto prune failed: {exc}", flush=True)
+    # B179: 失効/使用済みの pair_token を起動時に掃除（実DBで 982 行まで溜まっていた）
+    try:
+        purged = StateStore().purge_pair_tokens()
+        if purged:
+            print(f"[pair] purged {purged} expired or used pair tokens", flush=True)
+    except Exception as exc:
+        print(f"[pair] pair token purge failed: {exc}", flush=True)
     yield
 
 

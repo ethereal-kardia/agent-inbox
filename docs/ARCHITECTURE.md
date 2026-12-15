@@ -501,6 +501,18 @@ Python 側で `(pinned, updated_at)` 降順に並べ替えて切っていた。�
 `DELETE /api/v1/devices/{device_id}` で失効させること（7日待たずに一覧から消える）。
 隔離インスタンス（:8766, DBはコピー）でスモークする場合も、実DBへ向けた検証では必ずこの後始末を入れる。
 
+## 失効 pair_token の自動 purge（B179）
+
+`pair_tokens` は `/api/v1/pair/create` のたびに1行増えるが、掃除が無く実DBで **982 行
+（有効 0 行 / used 301 行 / 失効 681 行）** まで溜まっていた。`consume_pair_token` は
+`used=0 かつ expires_at > now` しか受け付けないので、それ以外はもう認証に使えない死んだ行。
+
+- `StateStore.purge_pair_tokens(now=None)` が `used=1 OR expires_at <= now` の行だけを削除する
+- `create_pair_token()`（＝`POST /api/v1/pair/create`）が発行のたびに同じ条件で掃除する
+  （長時間稼働でも増え続けない）
+- bridge 起動時（lifespan）にも1回実行し、既存の滞留行を掃除する（`[pair] purged N ...` をログ）
+- 未使用で有効なトークン・使用済み端末（`paired_devices`）には触らない。API 仕様は不変
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。

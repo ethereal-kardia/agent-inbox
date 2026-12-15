@@ -302,7 +302,26 @@ class StateStore:
                 "INSERT INTO pair_tokens (token, expires_at) VALUES (?, ?)",
                 (token, expires_ts)
             )
+            # B179: 発行のたびに使い終わった/失効した行を掃除する（行が増え続けない）
+            conn.execute(
+                "DELETE FROM pair_tokens WHERE used = 1 OR expires_at <= ?",
+                (time.time(),)
+            )
         return (token, expires_iso)
+
+    def purge_pair_tokens(self, now: float | None = None) -> int:
+        """使い終わった（used=1）・失効した（expires_at <= now）pair_token を削除する（B179）。
+
+        consume_pair_token は「used=0 かつ expires_at > now」しか受け付けないので、
+        これらはもう認証に使えない死んだ行。実DBでは 982 行 / 有効 0 行まで溜まっていた。
+        """
+        cutoff = time.time() if now is None else float(now)
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                "DELETE FROM pair_tokens WHERE used = 1 OR expires_at <= ?",
+                (cutoff,),
+            )
+            return cursor.rowcount
 
     def consume_pair_token(self, token: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:
