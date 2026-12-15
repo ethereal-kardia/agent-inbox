@@ -2609,119 +2609,131 @@ class ReplyDispatcher:
     @classmethod
     def cancel(cls, thread: ThreadSummary) -> bool:
         cancelled = False
-        # B71: ここで _active_procs から外さない。プロセスが実際に終了するまでは
-        # 実行中として扱い、reaper が pop する（cancel 直後の二重 dispatch 防止）。
-        with cls._lock:
-            proc = cls._active_procs.get(thread.id)
-            # B155: 「中断中」かどうかは *その run の pid* で判定する。スレッド単位の
-            # `thread.id in cls._cancelling` だと、前の run A の中断中フラグが reaper に
-            # クリアされる前の窓（is_running は proc.poll() で先に False になる）に
-            # dispatch された次の run B の初回 cancel まで SIGKILL になり、CLI の
-            # graceful shutdown（セッションDBのフラッシュ）を飛ばしていた
-            # （実測: A の reaper をロック前で止め、B を dispatch → cancel で SIGKILL）。
-            cancelling_pid = cls._cancelling_pid.get(thread.id)
-        # 実行中（poll() is None）のときだけシグナルを送る。既に終了していれば送る相手はいない。
-        if proc is not None and proc.poll() is None:
-            # 2回目の cancel は即 SIGKILL（1回目は SIGTERM）
-            already = cancelling_pid == proc.pid
-            sig = signal.SIGKILL if already else signal.SIGTERM
-            try:
-                os.killpg(os.getpgid(proc.pid), sig)
-                cancelled = True
-            except ProcessLookupError:
-                pass
-            except Exception:
+        # B185: /reply(dispatch_now) もキューの pump も、スレッドロックを保持したまま
+        # ReplyDispatcher.dispatch() の中で Popen してから _active_procs へ登録する。
+        # ロックを取らずに _active_procs を読むと、spawn 中（proc 未登録）の窓に入った
+        # cancel が「実行中なし」と判定して False を返し、直後に始まった run がそのまま
+        # 走り続ける（＝停止ボタンが効かない）。同じロックを取って登録済みの proc を
+        # 見ることで、dispatch と直列化して必ず新しい proc にシグナルを送る。
+        # pgrep フォールバック（最大3秒）はロックの外に置き、dispatch を待たせ続けない。
+        lock = RunQueue._thread_lock(thread.id)
+        lock.acquire()
+        try:
+            # B71: ここで _active_procs から外さない。プロセスが実際に終了するまでは
+            # 実行中として扱い、reaper が pop する（cancel 直後の二重 dispatch 防止）。
+            with cls._lock:
+                proc = cls._active_procs.get(thread.id)
+                # B155: 「中断中」かどうかは *その run の pid* で判定する。スレッド単位の
+                # `thread.id in cls._cancelling` だと、前の run A の中断中フラグが reaper に
+                # クリアされる前の窓（is_running は proc.poll() で先に False になる）に
+                # dispatch された次の run B の初回 cancel まで SIGKILL になり、CLI の
+                # graceful shutdown（セッションDBのフラッシュ）を飛ばしていた
+                # （実測: A の reaper をロック前で止め、B を dispatch → cancel で SIGKILL）。
+                cancelling_pid = cls._cancelling_pid.get(thread.id)
+            # 実行中（poll() is None）のときだけシグナルを送る。既に終了していれば送る相手はいない。
+            if proc is not None and proc.poll() is None:
+                # 2回目の cancel は即 SIGKILL（1回目は SIGTERM）
+                already = cancelling_pid == proc.pid
+                sig = signal.SIGKILL if already else signal.SIGTERM
                 try:
-                    if sig == signal.SIGKILL:
-                        proc.kill()
-                    else:
-                        proc.terminate()
+                    os.killpg(os.getpgid(proc.pid), sig)
                     cancelled = True
-                except Exception:
-                    pass
-            if cancelled and not already:
-                with cls._lock:
-                    cls._cancelling[thread.id] = time.time()
-                    cls._cancelling_pid[thread.id] = proc.pid
-                cls._schedule_kill_escalation(thread.id, proc)
-
-        # B55: 再起動を跨いで生きている run は _active_procs に居ないので別途止める。
-        # B71: ここでも _adopted を即座に消さない（消すと cancel 直後に二重 dispatch される）。
-        # 生存確認は is_running() / watcher が行い、死んだら掃除する。
-        adopted = cls.adopted_pid(thread.id)
-        if adopted is not None and _pid_alive(adopted):
-            # B80: active_runs の行は残るが pid が再利用されていることがある（bridge が
-            # SIGKILL され、run も同時に死んだ後の再起動など）。cmdline を確かめずに
-            # killpg すると無関係なプロセス（別セッションのシェル等）を殺す。B75 と同じ基準で
-            # 「external_id を持ち、argv に agent バイナリ名がある」ことを要求する。
-            cmdline = cls._process_cmdline(adopted)
-            if cmdline is None:
-                # /proc が読めない: 誤殺しない側に倒し、追跡は残す（二重 dispatch 防止は維持）
-                print(
-                    f"[cancel] skip pid {adopted}: cmdline unreadable",
-                    flush=True,
-                )
-            elif not cls._adopted_process_is_run(
-                thread.id,
-                adopted,
-                thread.agent,
-                thread.external_id or "",
-                args=cmdline,
-            ):
-                # 別人の pid: 殺さず、この行は stale として捨てる（thread が永久に running で
-                # 詰まるのを防ぐ。reply 409 / キューの停止もこの行が原因）。
-                print(
-                    f"[cancel] skip pid {adopted}: cmdline is not a {thread.agent} process",
-                    flush=True,
-                )
-                with cls._lock:
-                    if cls._adopted.get(thread.id) == adopted:
-                        cls._adopted.pop(thread.id, None)
-                    # B158: この pid は「別プロセス」として捨てた。対応する watcher 登録も
-                    # 外しておかないと、pid が後日終了した時に record_adopted_exit() が
-                    # 走り、agent="" の偽の完了 run が履歴/通知(N1)に載ってしまう。
-                    if cls._adopted_watchers.get(thread.id) == adopted:
-                        cls._adopted_watchers.pop(thread.id, None)
-                        cls._adopted_on_exit.pop(thread.id, None)
-                    cls._clear_cancelling(thread.id, adopted)
-                if cls._store is not None:
-                    try:
-                        cls._store.delete_active_run_if_pid(thread.id, adopted)
-                    except Exception:
-                        pass
-            else:
-                # B155: adopted も同じく pid 単位で「同じ run の2回目か」を判定する
-                already_adopted = cancelling_pid == adopted
-                sig = signal.SIGKILL if already_adopted else signal.SIGTERM
-                adopted_termed = False
-                try:
-                    # dispatch は start_new_session=True なので通常はセッションリーダー。
-                    # 非リーダーの pid で killpg すると bridge 自身のグループを撃ちうるので、
-                    # B77 の escalation と同じくリーダーの時だけ killpg する。
-                    if os.getsid(adopted) == adopted:
-                        os.killpg(adopted, sig)
-                    else:
-                        os.kill(adopted, sig)
-                    cancelled = True
-                    adopted_termed = True
                 except ProcessLookupError:
                     pass
                 except Exception:
                     try:
-                        os.kill(adopted, sig)
+                        if sig == signal.SIGKILL:
+                            proc.kill()
+                        else:
+                            proc.terminate()
                         cancelled = True
-                        adopted_termed = True
                     except Exception:
                         pass
-                if adopted_termed and not already_adopted:
+                if cancelled and not already:
                     with cls._lock:
                         cls._cancelling[thread.id] = time.time()
-                        cls._cancelling_pid[thread.id] = adopted
-                    # B77: adopted run は reaper が無いので、SIGTERM を無視されると
-                    # スレッドが永久に running のまま（reply 409・キュー停止）。猶予後に SIGKILL。
-                    cls._schedule_adopted_kill(
-                        thread.id, adopted, thread.agent, thread.external_id or ""
+                        cls._cancelling_pid[thread.id] = proc.pid
+                    cls._schedule_kill_escalation(thread.id, proc)
+
+            # B55: 再起動を跨いで生きている run は _active_procs に居ないので別途止める。
+            # B71: ここでも _adopted を即座に消さない（消すと cancel 直後に二重 dispatch される）。
+            # 生存確認は is_running() / watcher が行い、死んだら掃除する。
+            adopted = cls.adopted_pid(thread.id)
+            if adopted is not None and _pid_alive(adopted):
+                # B80: active_runs の行は残るが pid が再利用されていることがある（bridge が
+                # SIGKILL され、run も同時に死んだ後の再起動など）。cmdline を確かめずに
+                # killpg すると無関係なプロセス（別セッションのシェル等）を殺す。B75 と同じ基準で
+                # 「external_id を持ち、argv に agent バイナリ名がある」ことを要求する。
+                cmdline = cls._process_cmdline(adopted)
+                if cmdline is None:
+                    # /proc が読めない: 誤殺しない側に倒し、追跡は残す（二重 dispatch 防止は維持）
+                    print(
+                        f"[cancel] skip pid {adopted}: cmdline unreadable",
+                        flush=True,
                     )
+                elif not cls._adopted_process_is_run(
+                    thread.id,
+                    adopted,
+                    thread.agent,
+                    thread.external_id or "",
+                    args=cmdline,
+                ):
+                    # 別人の pid: 殺さず、この行は stale として捨てる（thread が永久に running で
+                    # 詰まるのを防ぐ。reply 409 / キューの停止もこの行が原因）。
+                    print(
+                        f"[cancel] skip pid {adopted}: cmdline is not a {thread.agent} process",
+                        flush=True,
+                    )
+                    with cls._lock:
+                        if cls._adopted.get(thread.id) == adopted:
+                            cls._adopted.pop(thread.id, None)
+                        # B158: この pid は「別プロセス」として捨てた。対応する watcher 登録も
+                        # 外しておかないと、pid が後日終了した時に record_adopted_exit() が
+                        # 走り、agent="" の偽の完了 run が履歴/通知(N1)に載ってしまう。
+                        if cls._adopted_watchers.get(thread.id) == adopted:
+                            cls._adopted_watchers.pop(thread.id, None)
+                            cls._adopted_on_exit.pop(thread.id, None)
+                        cls._clear_cancelling(thread.id, adopted)
+                    if cls._store is not None:
+                        try:
+                            cls._store.delete_active_run_if_pid(thread.id, adopted)
+                        except Exception:
+                            pass
+                else:
+                    # B155: adopted も同じく pid 単位で「同じ run の2回目か」を判定する
+                    already_adopted = cancelling_pid == adopted
+                    sig = signal.SIGKILL if already_adopted else signal.SIGTERM
+                    adopted_termed = False
+                    try:
+                        # dispatch は start_new_session=True なので通常はセッションリーダー。
+                        # 非リーダーの pid で killpg すると bridge 自身のグループを撃ちうるので、
+                        # B77 の escalation と同じくリーダーの時だけ killpg する。
+                        if os.getsid(adopted) == adopted:
+                            os.killpg(adopted, sig)
+                        else:
+                            os.kill(adopted, sig)
+                        cancelled = True
+                        adopted_termed = True
+                    except ProcessLookupError:
+                        pass
+                    except Exception:
+                        try:
+                            os.kill(adopted, sig)
+                            cancelled = True
+                            adopted_termed = True
+                        except Exception:
+                            pass
+                    if adopted_termed and not already_adopted:
+                        with cls._lock:
+                            cls._cancelling[thread.id] = time.time()
+                            cls._cancelling_pid[thread.id] = adopted
+                        # B77: adopted run は reaper が無いので、SIGTERM を無視されると
+                        # スレッドが永久に running のまま（reply 409・キュー停止）。猶予後に SIGKILL。
+                        cls._schedule_adopted_kill(
+                            thread.id, adopted, thread.agent, thread.external_id or ""
+                        )
+        finally:
+            lock.release()
 
         if not cancelled and thread.external_id:
             try:
