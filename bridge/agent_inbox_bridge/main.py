@@ -1456,7 +1456,11 @@ def get_thread_messages(
     offset: int = Query(default=0, ge=0),
     include_thinking: bool = True,
     include_tools: bool = True,
-    role: Optional[Literal["user", "assistant", "tool", "system", "thinking"]] = None,
+    # B187: 内部通知は role=notification で返す（_retag_internal_notices）ので、
+    # フィルタの列挙にも同じ値を入れる（入れないと応答に出た role を自分で 422 で拒否する）。
+    role: Optional[
+        Literal["user", "assistant", "tool", "system", "thinking", "notification"]
+    ] = None,
     q: Optional[str] = None,
     order: Literal["asc", "desc"] = Query(default="asc"),
     _auth=Depends(authenticate_user),

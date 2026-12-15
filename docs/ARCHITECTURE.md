@@ -585,6 +585,20 @@ RAM を枯渇させ、N1 通知・N2 キューを含む全 API を落とせた
   詳細1回で status 等を最新化する（従来は詳細が更新されないまま終わっていた）
 - テスト: `MessagePaginationTest` に `mergeNewestMessages` 4件（計9件）
 
+## /messages の role フィルタが notification を 422 で拒否（B187）
+
+`GET /api/v1/threads/{id}/messages?role=...` の `role` は `Literal[...]` で列挙されており、
+B186 で内部通知を返すようになった `notification` が列挙に無かった。応答に現れる role を
+自分自身のフィルタが 422 (`literal_error: expected 'user', 'assistant', 'tool', 'system' or 'thinking'`)
+で拒否しており、内部通知だけを絞り込めない（`role=user` は内部通知を除いた本物の発言のみになる）。
+
+- `main.get_thread_messages` の `role` の列挙に `notification` を追加
+- `adapters.normalize_role()` も `notification` をそのまま通すよう修正（未登録だと `system` に
+  倒れて、再正規化で内部通知が一般メッセージに化ける）
+- テスト: `bridge/test_internal_notice_messages.py` に3件追加
+  （`?role=notification` が200で通知1件 / `?role=user` が引用発言+通常発言の2件のみ /
+  `?role=bogus` は従来どおり422）
+
 ## 運用とトラブルシューティング
 
 サービスは systemd user unit `agent-inbox-bridge`（`~/.config/systemd/user/`）。

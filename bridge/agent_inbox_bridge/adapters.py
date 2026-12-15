@@ -99,7 +99,9 @@ def parse_epoch(val: Optional[str]) -> float:
 
 
 def normalize_role(role: str) -> str:
-    if role in ("user", "assistant", "tool", "system", "thinking"):
+    # notification は bridge が付ける role（main._retag_internal_notices）。
+    # 遷移先の system に倒すと再正規化で内部通知が一般メッセージに化ける。
+    if role in ("user", "assistant", "tool", "system", "thinking", "notification"):
         return role
     return "system"
 

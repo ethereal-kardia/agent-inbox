@@ -132,3 +132,46 @@ def test_notification_role_does_not_change_counts(notice_client):
     msgs = client.get("/api/v1/threads/hermes:h1/messages?limit=100", headers=headers).json()
     assert msgs["total"] == 4
     assert [m["role"] for m in msgs["items"]].count("notification") == 1
+
+
+def test_notification_role_is_an_accepted_filter(notice_client):
+    """B187: 詳細/一覧が返す role=notification を、同じ /messages の role フィルタが
+    422 で拒否していた（応答の列挙とフィルタの列挙が食い違う）。
+    内部通知だけを role=notification で取り出せることを固定する。"""
+    client = notice_client
+    headers = _auth_headers(client)
+
+    r = client.get(
+        "/api/v1/threads/hermes:h1/messages?limit=100&role=notification",
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 1
+    assert [m["content"] for m in body["items"]] == [NOTICE]
+
+
+def test_user_role_filter_excludes_internal_notice(notice_client):
+    """role=user は「ユーザーが実際に発言した」2件だけを返す（通知を混ぜない）。"""
+    client = notice_client
+    headers = _auth_headers(client)
+
+    r = client.get(
+        "/api/v1/threads/hermes:h1/messages?limit=100&role=user",
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    contents = [m["content"] for m in r.json()["items"]]
+    assert NOTICE not in contents
+    assert contents == [QUOTED, "ふつうの質問"]
+
+
+def test_unknown_role_filter_is_still_rejected(notice_client):
+    client = notice_client
+    headers = _auth_headers(client)
+
+    r = client.get(
+        "/api/v1/threads/hermes:h1/messages?limit=100&role=bogus",
+        headers=headers,
+    )
+    assert r.status_code == 422
