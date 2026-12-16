@@ -34,9 +34,11 @@ fun splitGridForOrientation(
     }
 
 /**
- * 一覧で触ったスレッドを表示するスロットを決める。
- * 既に表示中のスレッドならそのスロットにフォーカス、そうでなければアクティブなペインを
- * そのスレッドに切り替える（空きスロットを探しには行かない）。
+ * 一覧・通知などから開くスレッドを表示するスロットを決める。
+ * 既に表示中のスレッドならそのスロットへフォーカス。未表示なら
+ * 「アクティブなペインが空きならそこ → そうでなければ表示中の空きスロットの先頭 →
+ * 空きが無ければアクティブなペインを切り替える」。
+ * 空きペインがあるのに、見ているアクティブなセッションを潰さないための規則。
  */
 fun paneSlotForListPick(
     slots: List<String>,
@@ -47,5 +49,8 @@ fun paneSlotForListPick(
     if (visibleCount <= 0) return 0
     val existing = slots.indexOf(threadId)
     if (existing in 0 until visibleCount) return existing
-    return activeSlot.coerceIn(0, visibleCount - 1)
+    val active = activeSlot.coerceIn(0, visibleCount - 1)
+    if (slots.getOrNull(active).orEmpty().isBlank()) return active
+    val empty = (0 until visibleCount).firstOrNull { slots.getOrNull(it).orEmpty().isBlank() }
+    return empty ?: active
 }

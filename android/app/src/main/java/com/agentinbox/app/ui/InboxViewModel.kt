@@ -804,15 +804,17 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         // 分割グリッド表示中は、一覧タップと同じ規則でペインに割り当てる
-        // （通知タップ・ウィジェットの行タップ・外部intentから開いた場合も同様）
+        // （通知タップ・ウィジェットの行タップ・外部intentから開いた場合も同様）。
+        // 空きペインがあればそちらへ入れ、見ているアクティブなセッションは潰さない。
         if (_uiState.value.settings.splitGridEnabled) {
             val st0 = _uiState.value
-            val existingSlot = st0.splitPanes.indexOf(threadId)
-            if (existingSlot >= 0) {
-                focusSplitPane(existingSlot)
-            } else {
-                assignSplitPane(st0.activeSplitSlot.coerceIn(0, MAX_SPLIT_PANES - 1), threadId)
-            }
+            val slot = paneSlotForListPick(
+                slots = st0.splitPanes,
+                activeSlot = st0.activeSplitSlot,
+                visibleCount = visibleSplitPaneCount(),
+                threadId = threadId
+            )
+            assignSplitPane(slot, threadId)
             return
         }
         if (threadId != NEW_SESSION_THREAD_ID && !threadId.startsWith("pending-new-")) {
@@ -2689,6 +2691,20 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             saved.filter { it.isNotBlank() }.distinct().forEach { id -> loadPaneThread(id) }
             ensurePanePolling()
         }
+    }
+
+    /** いま表示しているグリッドのペイン数（画面の向きと設定から）。 */
+    private fun visibleSplitPaneCount(): Int {
+        val s = _uiState.value.settings
+        val landscape = getApplication<Application>().resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        return splitGridForOrientation(
+            s.splitPortraitColumns,
+            s.splitPortraitRows,
+            s.splitLandscapeColumns,
+            s.splitLandscapeRows,
+            landscape
+        ).count
     }
 
     fun focusSplitPane(slot: Int) {

@@ -42,11 +42,16 @@ class SplitLayoutTest {
     }
 
     @Test
-    fun listPickFocusesExistingElseSwitchesActivePane() {
+    fun listPickFocusesExistingElseUsesEmptyPane() {
         // 表示中のスレッドを触ったらそのペインへフォーカス
         assertEquals(0, paneSlotForListPick(listOf("a", "b"), activeSlot = 1, visibleCount = 2, threadId = "a"))
-        // 未表示のスレッドは空きスロットではなくアクティブペインを置き換える
+        // アクティブが空きならそこ
         assertEquals(1, paneSlotForListPick(listOf("a", ""), activeSlot = 1, visibleCount = 2, threadId = "c"))
+        // アクティブが見ているセッションでも、空きペインがあればそちらに入れて潰さない
+        assertEquals(1, paneSlotForListPick(listOf("a", ""), activeSlot = 0, visibleCount = 2, threadId = "c"))
+        assertEquals(1, paneSlotForListPick(listOf("a", "", "b", ""), activeSlot = 0, visibleCount = 4, threadId = "c"))
+        // 空きが無ければアクティブペインを切り替える
+        assertEquals(1, paneSlotForListPick(listOf("a", "b"), activeSlot = 1, visibleCount = 2, threadId = "c"))
         assertEquals(0, paneSlotForListPick(listOf("a", "b"), activeSlot = 0, visibleCount = 2, threadId = "c"))
         // 画面外のスロットに入っているスレッドは visibleCount 内にいなければフォーカス扱いしない
         assertEquals(0, paneSlotForListPick(listOf("a", "b", "c"), activeSlot = 0, visibleCount = 2, threadId = "c"))
