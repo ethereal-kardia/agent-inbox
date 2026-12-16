@@ -12,31 +12,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -65,7 +56,6 @@ internal fun SplitGridArea(
     grid: SplitGridSpec,
     onFocusPane: (Int) -> Unit,
     onClearPane: (Int) -> Unit,
-    onAssignPane: (Int, String) -> Unit,
     onDraftChange: (String, String) -> Unit,
     onSendPaneReply: (String, String, Boolean) -> Unit,
     onCancelPaneRun: (String) -> Unit,
@@ -92,32 +82,6 @@ internal fun SplitGridArea(
     onConversationFontScaleChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var pickerSlot by remember { mutableStateOf<Int?>(null) }
-    // フィルタ結果を関連フィールドでだけ再計算する（ポーリングで state が変わるたびに
-    // 全スレッドの filter+sort が走ってダイアログがカクつくのを防ぐ）
-    val pickerThreads = remember(
-        state.threads,
-        state.searchResults,
-        state.searchQuery,
-        state.filter,
-        state.selectedLabel,
-        state.selectedWorkspace,
-        state.selectedAgent,
-        state.sortOrder
-    ) { state.filteredThreads() }
-
-    pickerSlot?.let { slot ->
-        SplitPaneThreadPickerDialog(
-            slot = slot,
-            threads = pickerThreads,
-            onDismiss = { pickerSlot = null },
-            onPick = { threadId ->
-                onAssignPane(slot, threadId)
-                pickerSlot = null
-            }
-        )
-    }
-
     Column(modifier = modifier.fillMaxSize()) {
         for (row in 0 until grid.rows) {
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -133,7 +97,7 @@ internal fun SplitGridArea(
                                 SplitEmptyPane(
                                     slot = slot,
                                     isActive = state.activeSplitSlot == slot,
-                                    onPick = { pickerSlot = slot },
+                                    onActivate = { onFocusPane(slot) },
                                     onNewSession = { onNewSessionInPane(slot) }
                                 )
                             }
@@ -213,7 +177,7 @@ private fun SplitPaneCreating(isActive: Boolean) {
 private fun SplitEmptyPane(
     slot: Int,
     isActive: Boolean,
-    onPick: () -> Unit,
+    onActivate: () -> Unit,
     onNewSession: () -> Unit
 ) {
     Column(
@@ -223,7 +187,7 @@ private fun SplitEmptyPane(
                 if (isActive) MaterialTheme.colorScheme.secondaryContainer
                 else MaterialTheme.colorScheme.surfaceContainerLowest
             )
-            .clickable(onClick = onPick)
+            .clickable(onClick = onActivate)
             .then(
                 if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier
             )
@@ -239,7 +203,8 @@ private fun SplitEmptyPane(
             overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.size(8.dp))
-        // 既存セッションはペインの空き領域タップでピッカーが開く（onPick）。ボタンは新規だけ置く。
+        // 空きペインのタップはアクティブ化のみ（ピッカーは開かない）。
+        // 既存セッションは左のインボックス一覧、新規はこのボタンから。
         TextButton(onClick = onNewSession) {
             Text(stringResource(R.string.split_pane_new))
         }
@@ -424,81 +389,4 @@ private fun SplitPaneCell(
             )
         }
     }
-}
-
-@Composable
-private fun SplitPaneThreadPickerDialog(
-    slot: Int,
-    threads: List<ThreadSummary>,
-    onDismiss: () -> Unit,
-    onPick: (String) -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(threads, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) threads else threads.filter {
-            it.title.lowercase().contains(q) ||
-                it.agent.lowercase().contains(q) ||
-                it.workspace.lowercase().contains(q)
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.split_pane_picker_title, slot + 1)) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.split_pane_search_hint)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                    items(filtered, key = { it.id }) { thread ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(thread.id) }
-                                .padding(vertical = 8.dp, horizontal = 4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                StatusDot(status = thread.status)
-                                AgentBadge(agent = thread.agent)
-                                Text(
-                                    text = thread.title.ifBlank { thread.id },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (thread.snippet.isNotBlank()) {
-                                Text(
-                                    text = thread.snippet,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 18.dp)
-                                )
-                            }
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
-            }
-        }
-    )
 }

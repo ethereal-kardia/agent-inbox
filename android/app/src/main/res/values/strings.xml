@@ -125,13 +125,10 @@
     <string name="settings_split_rows">Rows</string>
     <string name="settings_split_summary">Layout: %1$d×%2$d (up to %3$d sessions)</string>
     <string name="split_pane_empty">Pane %1$d (empty)</string>
-    <string name="split_pane_pick">Choose session</string>
     <string name="split_pane_new">New session</string>
     <string name="split_pane_creating">Creating…</string>
     <string name="split_pane_close">Close pane</string>
     <string name="split_pane_loading">Loading…</string>
-    <string name="split_pane_picker_title">Choose a session for pane %1$d</string>
-    <string name="split_pane_search_hint">Search sessions</string>
     <string name="text_size_manual_hint">Custom %</string>
     <string name="text_size_apply">Apply</string>
     <string name="settings_section_defaults">New Session Defaults</string>
