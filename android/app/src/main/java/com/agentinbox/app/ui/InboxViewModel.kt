@@ -2690,13 +2690,16 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSplitPane(slot: Int) {
+        if (slot < 0 || slot >= MAX_SPLIT_PANES) return
         _uiState.update { state ->
             if (slot !in state.splitPanes.indices) {
-                state
+                // ペインを閉じたらそのスロットをアクティブにする（リストから開く先になる）
+                state.copy(activeSplitSlot = slot)
             } else {
                 val next = state.splitPanes.toMutableList()
                 next[slot] = ""
-                state.copy(splitPanes = next)
+                // 閉じたペインをアクティブのまま残す（次のリスト選択はここに入る）
+                state.copy(splitPanes = next, activeSplitSlot = slot)
             }
         }
         persistSplitPanes(_uiState.value.splitPanes)

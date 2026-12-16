@@ -90,11 +90,23 @@ internal fun SplitGridArea(
     modifier: Modifier = Modifier
 ) {
     var pickerSlot by remember { mutableStateOf<Int?>(null) }
+    // フィルタ結果を関連フィールドでだけ再計算する（ポーリングで state が変わるたびに
+    // 全スレッドの filter+sort が走ってダイアログがカクつくのを防ぐ）
+    val pickerThreads = remember(
+        state.threads,
+        state.searchResults,
+        state.searchQuery,
+        state.filter,
+        state.selectedLabel,
+        state.selectedWorkspace,
+        state.selectedAgent,
+        state.sortOrder
+    ) { state.filteredThreads() }
 
     pickerSlot?.let { slot ->
         SplitPaneThreadPickerDialog(
             slot = slot,
-            threads = state.filteredThreads(),
+            threads = pickerThreads,
             onDismiss = { pickerSlot = null },
             onPick = { threadId ->
                 onAssignPane(slot, threadId)
@@ -113,6 +125,7 @@ internal fun SplitGridArea(
                         if (threadId.isBlank()) {
                             SplitEmptyPane(
                                 slot = slot,
+                                isActive = state.activeSplitSlot == slot,
                                 onPick = { pickerSlot = slot }
                             )
                         } else {
@@ -164,12 +177,20 @@ internal fun SplitGridArea(
 @Composable
 private fun SplitEmptyPane(
     slot: Int,
+    isActive: Boolean,
     onPick: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .background(
+                if (isActive) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerLowest
+            )
+            .clickable(onClick = onPick)
+            .then(
+                if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier
+            )
             .padding(12.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
