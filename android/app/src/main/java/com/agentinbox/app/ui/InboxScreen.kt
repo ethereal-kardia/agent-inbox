@@ -364,13 +364,14 @@ fun InboxScreen(
             )
         }
         val handleGridThreadPick: (String) -> Unit = { threadId ->
+            // 一覧で触ったスレッドは「表示中ならそのペインへ」「未表示ならアクティブペインを切替」
             val existing = state.splitPanes.indexOf(threadId)
-            if (existing >= 0) {
+            if (existing in 0 until effectiveGrid.count) {
                 onFocusPane(existing)
             } else {
-                val slot = choosePaneSlotForThread(
+                val slot = paneSlotForListPick(
                     slots = state.splitPanes,
-                    configuredSlot = state.activeSplitSlot,
+                    activeSlot = state.activeSplitSlot,
                     visibleCount = effectiveGrid.count,
                     threadId = threadId
                 )

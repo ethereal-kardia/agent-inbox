@@ -2671,13 +2671,16 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     fun assignSplitPane(slot: Int, threadId: String) {
         if (slot < 0 || slot >= MAX_SPLIT_PANES || threadId.isBlank()) return
         val existing = _uiState.value.splitPanes.indexOf(threadId)
-        if (existing >= 0 && existing != slot) {
-            focusSplitPane(existing)
+        if (existing == slot) {
+            // 同じスロットに同じスレッド: フォーカスだけ
+            focusSplitPane(slot)
             return
         }
         _uiState.update { state ->
             val next = state.splitPanes.toMutableList()
             while (next.size <= slot) next.add("")
+            // 他のスロットに居るスレッドは指定スロットへ「移動」（重複表示しない）
+            if (existing >= 0 && existing < next.size) next[existing] = ""
             next[slot] = threadId
             state.copy(splitPanes = next, activeSplitSlot = slot, selectedThreadId = threadId)
         }
