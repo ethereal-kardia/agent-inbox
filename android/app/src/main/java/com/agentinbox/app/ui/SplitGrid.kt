@@ -27,7 +27,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -240,10 +239,7 @@ private fun SplitEmptyPane(
             overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.size(8.dp))
-        OutlinedButton(onClick = onPick) {
-            Text(stringResource(R.string.split_pane_pick))
-        }
-        Spacer(modifier = Modifier.size(4.dp))
+        // 既存セッションはペインの空き領域タップでピッカーが開く（onPick）。ボタンは新規だけ置く。
         TextButton(onClick = onNewSession) {
             Text(stringResource(R.string.split_pane_new))
         }
