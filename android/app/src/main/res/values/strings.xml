@@ -118,12 +118,12 @@
     <string name="settings_inbox_list_text_size">Inbox list text size</string>
     <string name="settings_conversation_text_size">Conversation text size</string>
     <string name="settings_split_grid">Multi-session grid</string>
-    <string name="settings_split_grid_desc">Show multiple sessions side by side in a grid. Best on phone landscape and tablets.</string>
+    <string name="settings_split_grid_desc">Show multiple sessions side by side in a grid. Portrait and landscape have separate settings.</string>
+    <string name="settings_split_orientation_portrait">Portrait</string>
+    <string name="settings_split_orientation_landscape">Landscape</string>
     <string name="settings_split_columns">Columns</string>
     <string name="settings_split_rows">Rows</string>
     <string name="settings_split_summary">Layout: %1$d×%2$d (up to %3$d sessions)</string>
-    <string name="settings_split_auto_fit">Fit layout to screen</string>
-    <string name="settings_split_auto_fit_desc">Reduce columns/rows on narrow or portrait screens so each pane stays readable.</string>
     <string name="split_pane_empty">Pane %1$d (empty)</string>
     <string name="split_pane_pick">Choose session</string>
     <string name="split_pane_close">Close pane</string>

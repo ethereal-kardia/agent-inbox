@@ -5,39 +5,40 @@ import org.junit.Test
 
 class SplitLayoutTest {
     @Test
-    fun phonePortraitCollapsesToSinglePane() {
-        val grid = effectiveSplitGrid(2, 2, 360f, 780f, autoFit = true)
-        assertEquals(SplitGridSpec(1, 1), grid)
+    fun portraitAndLandscapeHaveIndependentSettings() {
+        assertEquals(
+            SplitGridSpec(1, 2),
+            splitGridForOrientation(1, 2, 2, 1, isLandscape = false)
+        )
+        assertEquals(
+            SplitGridSpec(2, 1),
+            splitGridForOrientation(1, 2, 2, 1, isLandscape = true)
+        )
     }
 
     @Test
-    fun phoneLandscapeAllowsTwoSideBySide() {
-        val grid = effectiveSplitGrid(2, 2, 780f, 360f, autoFit = true)
-        assertEquals(SplitGridSpec(2, 1), grid)
+    fun fullRangeIsAllowedRegardlessOfScreenSize() {
+        // 1x1〜4x4 は向きに関係なく設定どおり（画面サイズで縮めない）
+        assertEquals(
+            SplitGridSpec(4, 4),
+            splitGridForOrientation(4, 4, 4, 4, isLandscape = false)
+        )
+        assertEquals(
+            SplitGridSpec(4, 4),
+            splitGridForOrientation(4, 4, 4, 4, isLandscape = true)
+        )
     }
 
     @Test
-    fun tabletPortraitStacksTwoVertically() {
-        val grid = effectiveSplitGrid(2, 2, 800f, 1280f, autoFit = true)
-        assertEquals(SplitGridSpec(1, 2), grid)
-    }
-
-    @Test
-    fun tabletLandscapeAllowsTwoByTwo() {
-        val grid = effectiveSplitGrid(2, 2, 1280f, 800f, autoFit = true)
-        assertEquals(SplitGridSpec(2, 2), grid)
-    }
-
-    @Test
-    fun configuredGridIsUpperBound() {
-        val grid = effectiveSplitGrid(1, 2, 1280f, 800f, autoFit = true)
-        assertEquals(SplitGridSpec(1, 2), grid)
-    }
-
-    @Test
-    fun autoFitDisabledUsesConfiguredGrid() {
-        val grid = effectiveSplitGrid(4, 4, 360f, 780f, autoFit = false)
-        assertEquals(SplitGridSpec(4, 4), grid)
+    fun valuesAreClampedToSupportedRange() {
+        assertEquals(
+            SplitGridSpec(4, 4),
+            splitGridForOrientation(9, 9, 0, 0, isLandscape = false)
+        )
+        assertEquals(
+            SplitGridSpec(1, 1),
+            splitGridForOrientation(9, 9, 0, 0, isLandscape = true)
+        )
     }
 
     @Test

@@ -125,9 +125,12 @@ class MainActivity : ComponentActivity() {
                             onInboxListFontScaleChange = { viewModel.updateInboxListFontScale(it) },
                             onConversationFontScaleChange = { viewModel.updateConversationFontScale(it) },
                             onSplitGridEnabledChange = { viewModel.updateSplitGridEnabled(it) },
-                            onSplitColumnsChange = { viewModel.updateSplitColumns(it) },
-                            onSplitRowsChange = { viewModel.updateSplitRows(it) },
-                            onSplitAutoFitChange = { viewModel.updateSplitAutoFit(it) },
+                            onSplitColumnsChange = { landscape, cols ->
+                                viewModel.updateSplitColumns(landscape, cols)
+                            },
+                            onSplitRowsChange = { landscape, rows ->
+                                viewModel.updateSplitRows(landscape, rows)
+                            },
                             onDefaultAgentChange = { viewModel.updateDefaultAgent(it) },
                             onDefaultWorkspaceChange = { viewModel.updateDefaultWorkspace(it) },
                             onBrowseWorkspaces = { viewModel.browseWorkspaces(it) },

@@ -2143,16 +2143,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { store.saveSplitGridEnabled(enabled) }
     }
 
-    fun updateSplitColumns(columns: Int) {
-        viewModelScope.launch { store.saveSplitColumns(columns) }
+    fun updateSplitColumns(landscape: Boolean, columns: Int) {
+        viewModelScope.launch { store.saveSplitColumns(landscape, columns) }
     }
 
-    fun updateSplitRows(rows: Int) {
-        viewModelScope.launch { store.saveSplitRows(rows) }
-    }
-
-    fun updateSplitAutoFit(enabled: Boolean) {
-        viewModelScope.launch { store.saveSplitAutoFit(enabled) }
+    fun updateSplitRows(landscape: Boolean, rows: Int) {
+        viewModelScope.launch { store.saveSplitRows(landscape, rows) }
     }
 
     fun syncPreferencesFromServer() {

@@ -117,12 +117,12 @@
     <string name="settings_inbox_list_text_size">トレイ側の文字サイズ</string>
     <string name="settings_conversation_text_size">会話側の文字サイズ</string>
     <string name="settings_split_grid">マルチセッション表示</string>
-    <string name="settings_split_grid_desc">複数セッションをグリッドで同時に表示する。スマホ横・タブレットで効果的</string>
+    <string name="settings_split_grid_desc">複数セッションをグリッドで同時に表示する。縦画面・横画面で別々に設定できる</string>
+    <string name="settings_split_orientation_portrait">縦画面</string>
+    <string name="settings_split_orientation_landscape">横画面</string>
     <string name="settings_split_columns">列数</string>
     <string name="settings_split_rows">行数</string>
     <string name="settings_split_summary">設定: %1$d×%2$d（最大%3$dセッション）</string>
-    <string name="settings_split_auto_fit">画面に合わせて段組を自動調整</string>
-    <string name="settings_split_auto_fit_desc">スマホ縦など狭い画面では読みやすさを優先し、列・行を自動で減らす</string>
     <string name="split_pane_empty">ペイン %1$d（空き）</string>
     <string name="split_pane_pick">セッションを選択</string>
     <string name="split_pane_close">ペインを閉じる</string>

@@ -346,19 +346,21 @@ fun InboxScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isTwoPane = maxWidth >= 600.dp
         val splitGridEnabled = state.settings.splitGridEnabled
+        // 縦画面・横画面それぞれの設定をそのまま使う（1x1〜4x4、サイズによる自動制限なし）
         val effectiveGrid = remember(
-            state.settings.splitColumns,
-            state.settings.splitRows,
-            state.settings.splitAutoFit,
+            state.settings.splitPortraitColumns,
+            state.settings.splitPortraitRows,
+            state.settings.splitLandscapeColumns,
+            state.settings.splitLandscapeRows,
             maxWidth,
             maxHeight
         ) {
-            effectiveSplitGrid(
-                configuredColumns = state.settings.splitColumns,
-                configuredRows = state.settings.splitRows,
-                widthDp = maxWidth.value,
-                heightDp = maxHeight.value,
-                autoFit = state.settings.splitAutoFit
+            splitGridForOrientation(
+                portraitColumns = state.settings.splitPortraitColumns,
+                portraitRows = state.settings.splitPortraitRows,
+                landscapeColumns = state.settings.splitLandscapeColumns,
+                landscapeRows = state.settings.splitLandscapeRows,
+                isLandscape = maxWidth > maxHeight
             )
         }
         val handleGridThreadPick: (String) -> Unit = { threadId ->

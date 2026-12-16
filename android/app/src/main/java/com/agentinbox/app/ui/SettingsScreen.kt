@@ -176,9 +176,8 @@ fun SettingsScreen(
     onInboxListFontScaleChange: (Float) -> Unit = {},
     onConversationFontScaleChange: (Float) -> Unit = {},
     onSplitGridEnabledChange: (Boolean) -> Unit = {},
-    onSplitColumnsChange: (Int) -> Unit = {},
-    onSplitRowsChange: (Int) -> Unit = {},
-    onSplitAutoFitChange: (Boolean) -> Unit = {},
+    onSplitColumnsChange: (Boolean, Int) -> Unit = { _, _ -> },
+    onSplitRowsChange: (Boolean, Int) -> Unit = { _, _ -> },
     onDefaultAgentChange: (String) -> Unit,
     onDefaultWorkspaceChange: (String) -> Unit,
     onBrowseWorkspaces: (String?) -> Unit,
@@ -528,67 +527,20 @@ fun SettingsScreen(
                     }
 
                     if (state.settings.splitGridEnabled) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.settings_split_columns),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                (1..4).forEach { cols ->
-                                    FilterChip(
-                                        selected = state.settings.splitColumns == cols,
-                                        onClick = { onSplitColumnsChange(cols) },
-                                        label = { Text("$cols") }
-                                    )
-                                }
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.settings_split_rows),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                (1..4).forEach { rowsCount ->
-                                    FilterChip(
-                                        selected = state.settings.splitRows == rowsCount,
-                                        onClick = { onSplitRowsChange(rowsCount) },
-                                        label = { Text("$rowsCount") }
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            text = stringResource(
-                                R.string.settings_split_summary,
-                                state.settings.splitColumns,
-                                state.settings.splitRows,
-                                state.settings.splitColumns * state.settings.splitRows
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium
+                        SplitGridOrientationSettings(
+                            title = stringResource(R.string.settings_split_orientation_portrait),
+                            columns = state.settings.splitPortraitColumns,
+                            rows = state.settings.splitPortraitRows,
+                            onColumnsChange = { cols -> onSplitColumnsChange(false, cols) },
+                            onRowsChange = { rowsCount -> onSplitRowsChange(false, rowsCount) }
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.settings_split_auto_fit),
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_split_auto_fit_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Switch(
-                                checked = state.settings.splitAutoFit,
-                                onCheckedChange = onSplitAutoFitChange
-                            )
-                        }
+                        SplitGridOrientationSettings(
+                            title = stringResource(R.string.settings_split_orientation_landscape),
+                            columns = state.settings.splitLandscapeColumns,
+                            rows = state.settings.splitLandscapeRows,
+                            onColumnsChange = { cols -> onSplitColumnsChange(true, cols) },
+                            onRowsChange = { rowsCount -> onSplitRowsChange(true, rowsCount) }
+                        )
                     }
                 }
             }
@@ -831,6 +783,65 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+}
+
+/** 縦画面/横画面それぞれの段組み（列1〜4 × 行1〜4）を選ぶブロック。 */
+@Composable
+private fun SplitGridOrientationSettings(
+    title: String,
+    columns: Int,
+    rows: Int,
+    onColumnsChange: (Int) -> Unit,
+    onRowsChange: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = stringResource(R.string.settings_split_columns),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.width(48.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                (1..4).forEach { cols ->
+                    FilterChip(
+                        selected = columns == cols,
+                        onClick = { onColumnsChange(cols) },
+                        label = { Text("$cols") }
+                    )
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = stringResource(R.string.settings_split_rows),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.width(48.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                (1..4).forEach { rowsCount ->
+                    FilterChip(
+                        selected = rows == rowsCount,
+                        onClick = { onRowsChange(rowsCount) },
+                        label = { Text("$rowsCount") }
+                    )
+                }
+            }
+        }
+        Text(
+            text = stringResource(
+                R.string.settings_split_summary,
+                columns,
+                rows,
+                columns * rows
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

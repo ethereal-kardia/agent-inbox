@@ -38,9 +38,11 @@ data class AppSettings(
     val conversationFontScale: Float = 1f,
     val inboxListFontScale: Float = 1f,
     val splitGridEnabled: Boolean = false,
-    val splitColumns: Int = 1,
-    val splitRows: Int = 1,
-    val splitAutoFit: Boolean = true
+    // 縦画面・横画面で別々に保存する段組み設定（1x1〜4x4、画面サイズによる制限なし）
+    val splitPortraitColumns: Int = 1,
+    val splitPortraitRows: Int = 1,
+    val splitLandscapeColumns: Int = 2,
+    val splitLandscapeRows: Int = 1
 )
 
 /** 通知ワーカーの前回観測状態（実行中スレッドと、通知済み終了時刻）。 */
@@ -79,9 +81,10 @@ class AppStore(private val context: Context) {
         private val KEY_LAST_THREAD_ID = stringPreferencesKey("last_thread_id")
         private val KEY_LIST_SCROLL = stringPreferencesKey("inbox_list_scroll")
         private val KEY_SPLIT_GRID_ENABLED = booleanPreferencesKey("split_grid_enabled")
-        private val KEY_SPLIT_COLUMNS = intPreferencesKey("split_columns")
-        private val KEY_SPLIT_ROWS = intPreferencesKey("split_rows")
-        private val KEY_SPLIT_AUTO_FIT = booleanPreferencesKey("split_auto_fit")
+        private val KEY_SPLIT_PORTRAIT_COLUMNS = intPreferencesKey("split_portrait_columns")
+        private val KEY_SPLIT_PORTRAIT_ROWS = intPreferencesKey("split_portrait_rows")
+        private val KEY_SPLIT_LANDSCAPE_COLUMNS = intPreferencesKey("split_landscape_columns")
+        private val KEY_SPLIT_LANDSCAPE_ROWS = intPreferencesKey("split_landscape_rows")
         private val KEY_SPLIT_PANES = stringPreferencesKey("split_panes_json")
     }
 
@@ -158,9 +161,10 @@ class AppStore(private val context: Context) {
             conversationFontScale = conversationFontScale,
             inboxListFontScale = inboxListFontScale,
             splitGridEnabled = prefs[KEY_SPLIT_GRID_ENABLED] ?: false,
-            splitColumns = (prefs[KEY_SPLIT_COLUMNS] ?: 1).coerceIn(1, 4),
-            splitRows = (prefs[KEY_SPLIT_ROWS] ?: 1).coerceIn(1, 4),
-            splitAutoFit = prefs[KEY_SPLIT_AUTO_FIT] ?: true
+            splitPortraitColumns = (prefs[KEY_SPLIT_PORTRAIT_COLUMNS] ?: 1).coerceIn(1, 4),
+            splitPortraitRows = (prefs[KEY_SPLIT_PORTRAIT_ROWS] ?: 1).coerceIn(1, 4),
+            splitLandscapeColumns = (prefs[KEY_SPLIT_LANDSCAPE_COLUMNS] ?: 2).coerceIn(1, 4),
+            splitLandscapeRows = (prefs[KEY_SPLIT_LANDSCAPE_ROWS] ?: 1).coerceIn(1, 4)
         )
     }
 
@@ -359,16 +363,14 @@ class AppStore(private val context: Context) {
         dataStore.edit { prefs -> prefs[KEY_SPLIT_GRID_ENABLED] = enabled }
     }
 
-    suspend fun saveSplitColumns(columns: Int) {
-        dataStore.edit { prefs -> prefs[KEY_SPLIT_COLUMNS] = columns.coerceIn(1, 4) }
+    suspend fun saveSplitColumns(landscape: Boolean, columns: Int) {
+        val key = if (landscape) KEY_SPLIT_LANDSCAPE_COLUMNS else KEY_SPLIT_PORTRAIT_COLUMNS
+        dataStore.edit { prefs -> prefs[key] = columns.coerceIn(1, 4) }
     }
 
-    suspend fun saveSplitRows(rows: Int) {
-        dataStore.edit { prefs -> prefs[KEY_SPLIT_ROWS] = rows.coerceIn(1, 4) }
-    }
-
-    suspend fun saveSplitAutoFit(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_SPLIT_AUTO_FIT] = enabled }
+    suspend fun saveSplitRows(landscape: Boolean, rows: Int) {
+        val key = if (landscape) KEY_SPLIT_LANDSCAPE_ROWS else KEY_SPLIT_PORTRAIT_ROWS
+        dataStore.edit { prefs -> prefs[key] = rows.coerceIn(1, 4) }
     }
 
     /** グリッドのスロット配列（行優先、"" = 空き）。 */
