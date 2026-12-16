@@ -40,6 +40,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -246,6 +249,17 @@ private fun SplitPaneCell(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // 枠内のどこを触ってもアクティブ（フォーカス）ペインに切り替える（消費はしないので子の操作は通常通り）
+            .pointerInput(slot, isActive) {
+                if (!isActive) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.type == PointerEventType.Press) onFocusPane(slot)
+                        }
+                    }
+                }
+            }
             .then(
                 if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier
             )
