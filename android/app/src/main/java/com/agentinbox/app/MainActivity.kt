@@ -124,6 +124,10 @@ class MainActivity : ComponentActivity() {
                             onSnippetMaxLinesChange = { viewModel.updateSnippetMaxLines(it) },
                             onInboxListFontScaleChange = { viewModel.updateInboxListFontScale(it) },
                             onConversationFontScaleChange = { viewModel.updateConversationFontScale(it) },
+                            onSplitGridEnabledChange = { viewModel.updateSplitGridEnabled(it) },
+                            onSplitColumnsChange = { viewModel.updateSplitColumns(it) },
+                            onSplitRowsChange = { viewModel.updateSplitRows(it) },
+                            onSplitAutoFitChange = { viewModel.updateSplitAutoFit(it) },
                             onDefaultAgentChange = { viewModel.updateDefaultAgent(it) },
                             onDefaultWorkspaceChange = { viewModel.updateDefaultWorkspace(it) },
                             onBrowseWorkspaces = { viewModel.browseWorkspaces(it) },
@@ -262,7 +266,29 @@ class MainActivity : ComponentActivity() {
                             onToggleWorkspacePin = { viewModel.toggleWorkspacePin(it) },
                             onRemoveWorkspace = { viewModel.removeSavedWorkspace(it) },
                             onConversationFontScaleChange = { viewModel.updateConversationFontScale(it) },
-                            onInboxListFontScaleChange = { viewModel.updateInboxListFontScale(it) }
+                            onInboxListFontScaleChange = { viewModel.updateInboxListFontScale(it) },
+                            onAssignPane = { slot, threadId -> viewModel.assignSplitPane(slot, threadId) },
+                            onFocusPane = { slot -> viewModel.focusSplitPane(slot) },
+                            onClearPane = { slot -> viewModel.clearSplitPane(slot) },
+                            onSendPaneReply = { threadId, text, clearDraft ->
+                                viewModel.sendPaneReply(threadId, text, clearDraft)
+                            },
+                            onCancelPaneRun = { threadId -> viewModel.cancelPaneRun(threadId) },
+                            onRewindPaneMessage = { threadId, msgId, inclusive ->
+                                viewModel.rewindPaneMessage(threadId, msgId, inclusive)
+                            },
+                            onReloadPane = { threadId -> viewModel.loadPaneThread(threadId) },
+                            onLoadOlderPaneMessages = { threadId -> viewModel.loadOlderPaneMessages(threadId) },
+                            onUploadPaneAttachment = { threadId, uri ->
+                                viewModel.uploadPaneAttachment(threadId, uri)
+                            },
+                            onRemovePaneAttachment = { threadId, path ->
+                                viewModel.removePaneAttachment(threadId, path)
+                            },
+                            onCancelPaneQueueItem = { threadId, itemId ->
+                                viewModel.cancelPaneQueueItem(threadId, itemId)
+                            },
+                            onCyclePaneThread = { slot, delta -> viewModel.cycleSplitPaneThread(slot, delta) }
                         )
                     }
                 }

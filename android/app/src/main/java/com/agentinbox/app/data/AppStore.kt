@@ -36,7 +36,11 @@ data class AppSettings(
     val savedWorkspaces: List<SavedWorkspace> = emptyList(),
     val notifyOnRunFinished: Boolean = true,
     val conversationFontScale: Float = 1f,
-    val inboxListFontScale: Float = 1f
+    val inboxListFontScale: Float = 1f,
+    val splitGridEnabled: Boolean = false,
+    val splitColumns: Int = 1,
+    val splitRows: Int = 1,
+    val splitAutoFit: Boolean = true
 )
 
 /** 通知ワーカーの前回観測状態（実行中スレッドと、通知済み終了時刻）。 */
@@ -74,6 +78,11 @@ class AppStore(private val context: Context) {
         private val KEY_RUN_WATCH_BASELINE = booleanPreferencesKey("run_watch_baseline_set")
         private val KEY_LAST_THREAD_ID = stringPreferencesKey("last_thread_id")
         private val KEY_LIST_SCROLL = stringPreferencesKey("inbox_list_scroll")
+        private val KEY_SPLIT_GRID_ENABLED = booleanPreferencesKey("split_grid_enabled")
+        private val KEY_SPLIT_COLUMNS = intPreferencesKey("split_columns")
+        private val KEY_SPLIT_ROWS = intPreferencesKey("split_rows")
+        private val KEY_SPLIT_AUTO_FIT = booleanPreferencesKey("split_auto_fit")
+        private val KEY_SPLIT_PANES = stringPreferencesKey("split_panes_json")
     }
 
     val authFlow: Flow<AuthConfig?> = dataStore.data.map { prefs ->
@@ -147,7 +156,11 @@ class AppStore(private val context: Context) {
             savedWorkspaces = savedWorkspaces,
             notifyOnRunFinished = notifyOnRunFinished,
             conversationFontScale = conversationFontScale,
-            inboxListFontScale = inboxListFontScale
+            inboxListFontScale = inboxListFontScale,
+            splitGridEnabled = prefs[KEY_SPLIT_GRID_ENABLED] ?: false,
+            splitColumns = (prefs[KEY_SPLIT_COLUMNS] ?: 1).coerceIn(1, 4),
+            splitRows = (prefs[KEY_SPLIT_ROWS] ?: 1).coerceIn(1, 4),
+            splitAutoFit = prefs[KEY_SPLIT_AUTO_FIT] ?: true
         )
     }
 
@@ -340,6 +353,36 @@ class AppStore(private val context: Context) {
 
     suspend fun saveListScroll(index: Int, offset: Int) {
         dataStore.edit { prefs -> prefs[KEY_LIST_SCROLL] = "$index:$offset" }
+    }
+
+    suspend fun saveSplitGridEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_SPLIT_GRID_ENABLED] = enabled }
+    }
+
+    suspend fun saveSplitColumns(columns: Int) {
+        dataStore.edit { prefs -> prefs[KEY_SPLIT_COLUMNS] = columns.coerceIn(1, 4) }
+    }
+
+    suspend fun saveSplitRows(rows: Int) {
+        dataStore.edit { prefs -> prefs[KEY_SPLIT_ROWS] = rows.coerceIn(1, 4) }
+    }
+
+    suspend fun saveSplitAutoFit(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_SPLIT_AUTO_FIT] = enabled }
+    }
+
+    /** グリッドのスロット配列（行優先、"" = 空き）。 */
+    val splitPanesFlow: Flow<List<String>> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_SPLIT_PANES] ?: return@map emptyList()
+        runCatching {
+            json.decodeFromString(ListSerializer(String.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveSplitPanes(slots: List<String>) {
+        val trimmed = slots.take(16)
+        val encoded = json.encodeToString(ListSerializer(String.serializer()), trimmed)
+        dataStore.edit { prefs -> prefs[KEY_SPLIT_PANES] = encoded }
     }
 
     suspend fun getCachedThreadsOnce(): List<ThreadSummary> = cachedThreadsFlow.first()

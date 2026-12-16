@@ -238,7 +238,19 @@ fun InboxScreen(
     onToggleWorkspacePin: (String) -> Unit,
     onRemoveWorkspace: (String) -> Unit,
     onConversationFontScaleChange: (Float) -> Unit = {},
-    onInboxListFontScaleChange: (Float) -> Unit = {}
+    onInboxListFontScaleChange: (Float) -> Unit = {},
+    onAssignPane: (Int, String) -> Unit = { _, _ -> },
+    onFocusPane: (Int) -> Unit = {},
+    onClearPane: (Int) -> Unit = {},
+    onSendPaneReply: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onCancelPaneRun: (String) -> Unit = {},
+    onRewindPaneMessage: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onReloadPane: (String) -> Unit = {},
+    onLoadOlderPaneMessages: (String) -> Unit = {},
+    onUploadPaneAttachment: (String, Uri) -> Unit = { _, _ -> },
+    onRemovePaneAttachment: (String, String) -> Unit = { _, _ -> },
+    onCancelPaneQueueItem: (String, String) -> Unit = { _, _ -> },
+    onCyclePaneThread: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -333,6 +345,36 @@ fun InboxScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isTwoPane = maxWidth >= 600.dp
+        val splitGridEnabled = state.settings.splitGridEnabled
+        val effectiveGrid = remember(
+            state.settings.splitColumns,
+            state.settings.splitRows,
+            state.settings.splitAutoFit,
+            maxWidth,
+            maxHeight
+        ) {
+            effectiveSplitGrid(
+                configuredColumns = state.settings.splitColumns,
+                configuredRows = state.settings.splitRows,
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value,
+                autoFit = state.settings.splitAutoFit
+            )
+        }
+        val handleGridThreadPick: (String) -> Unit = { threadId ->
+            val existing = state.splitPanes.indexOf(threadId)
+            if (existing >= 0) {
+                onFocusPane(existing)
+            } else {
+                val slot = choosePaneSlotForThread(
+                    slots = state.splitPanes,
+                    configuredSlot = state.activeSplitSlot,
+                    visibleCount = effectiveGrid.count,
+                    threadId = threadId
+                )
+                onAssignPane(slot, threadId)
+            }
+        }
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -447,7 +489,9 @@ fun InboxScreen(
                                     onSelectAgent = onSelectAgent,
                                     onSortOrderChange = onSortOrderChange,
                                     onClearAllFilters = onClearAllFilters,
-                                    onSelectThread = { onSelectThread(it) },
+                                    onSelectThread = { id ->
+                                        if (splitGridEnabled) handleGridThreadPick(id) else onSelectThread(id)
+                                    },
                                     onToggleStar = onToggleStar,
                                     onToggleArchive = handleToggleArchive,
                                     onBulkMarkRead = onBulkMarkRead,
@@ -476,6 +520,38 @@ fun InboxScreen(
                                 onUpsertWorkspace = onUpsertWorkspace,
                                 onToggleWorkspacePin = onToggleWorkspacePin,
                                 onRemoveWorkspace = onRemoveWorkspace,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        } else if (splitGridEnabled) {
+                            SplitGridArea(
+                                state = state,
+                                grid = effectiveGrid,
+                                onFocusPane = onFocusPane,
+                                onClearPane = onClearPane,
+                                onAssignPane = onAssignPane,
+                                onDraftChange = onDraftChange,
+                                onSendPaneReply = onSendPaneReply,
+                                onCancelPaneRun = onCancelPaneRun,
+                                onRewindPaneMessage = onRewindPaneMessage,
+                                onReloadPane = onReloadPane,
+                                onLoadOlderPaneMessages = onLoadOlderPaneMessages,
+                                onUploadPaneAttachment = onUploadPaneAttachment,
+                                onRemovePaneAttachment = onRemovePaneAttachment,
+                                onCancelPaneQueueItem = onCancelPaneQueueItem,
+                                onCyclePaneThread = onCyclePaneThread,
+                                onToggleStar = onToggleStar,
+                                onToggleUnread = onToggleUnread,
+                                onToggleArchive = handleToggleArchive,
+                                onTogglePin = onTogglePin,
+                                onRenameThread = onRenameThread,
+                                onUpdateThreadNote = onUpdateThreadNote,
+                                onUpdateThreadSnooze = onUpdateThreadSnooze,
+                                onUpdateExecPolicy = onUpdateExecPolicy,
+                                onUpdateThreadLabels = onUpdateThreadLabels,
+                                onExportThread = onExportThread,
+                                onUpdateShortcuts = onUpdateShortcuts,
+                                onOpenNewSession = onOpenNewSession,
+                                onConversationFontScaleChange = onConversationFontScaleChange,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         } else {
@@ -548,7 +624,9 @@ fun InboxScreen(
                             onSelectAgent = onSelectAgent,
                             onSortOrderChange = onSortOrderChange,
                             onClearAllFilters = onClearAllFilters,
-                            onSelectThread = { onSelectThread(it) },
+                            onSelectThread = { id ->
+                                if (splitGridEnabled) handleGridThreadPick(id) else onSelectThread(id)
+                            },
                             onToggleStar = onToggleStar,
                             onToggleArchive = handleToggleArchive,
                             onBulkMarkRead = onBulkMarkRead,
@@ -575,6 +653,39 @@ fun InboxScreen(
                                 onUpsertWorkspace = onUpsertWorkspace,
                                 onToggleWorkspacePin = onToggleWorkspacePin,
                                 onRemoveWorkspace = onRemoveWorkspace,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        splitGridEnabled -> {
+                            SplitGridArea(
+                                state = state,
+                                grid = effectiveGrid,
+                                onFocusPane = onFocusPane,
+                                onClearPane = onClearPane,
+                                onAssignPane = onAssignPane,
+                                onDraftChange = onDraftChange,
+                                onSendPaneReply = onSendPaneReply,
+                                onCancelPaneRun = onCancelPaneRun,
+                                onRewindPaneMessage = onRewindPaneMessage,
+                                onReloadPane = onReloadPane,
+                                onLoadOlderPaneMessages = onLoadOlderPaneMessages,
+                                onUploadPaneAttachment = onUploadPaneAttachment,
+                                onRemovePaneAttachment = onRemovePaneAttachment,
+                                onCancelPaneQueueItem = onCancelPaneQueueItem,
+                                onCyclePaneThread = onCyclePaneThread,
+                                onToggleStar = onToggleStar,
+                                onToggleUnread = onToggleUnread,
+                                onToggleArchive = handleToggleArchive,
+                                onTogglePin = onTogglePin,
+                                onRenameThread = onRenameThread,
+                                onUpdateThreadNote = onUpdateThreadNote,
+                                onUpdateThreadSnooze = onUpdateThreadSnooze,
+                                onUpdateExecPolicy = onUpdateExecPolicy,
+                                onUpdateThreadLabels = onUpdateThreadLabels,
+                                onExportThread = onExportThread,
+                                onUpdateShortcuts = onUpdateShortcuts,
+                                onOpenNewSession = onOpenNewSession,
+                                onConversationFontScaleChange = onConversationFontScaleChange,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1352,7 +1463,7 @@ private fun AgentRunCard(
 }
 
 @Composable
-private fun ThreadDetailPane(
+internal fun ThreadDetailPane(
     detail: ThreadDetail?,
     initialSearchQuery: String = "",
     replyText: String,
@@ -1400,6 +1511,7 @@ private fun ThreadDetailPane(
     onCancelQueueItem: (String) -> Unit = {},
     contextUsage: ContextUsageResponse? = null,
     auth: AuthConfig?,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (isLoading) {
@@ -1567,6 +1679,7 @@ private fun ThreadDetailPane(
     }
 
     Column(modifier = modifier) {
+        if (!compact) {
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1628,6 +1741,7 @@ private fun ThreadDetailPane(
                     }
                 }
             }
+        }
         }
         val activeSnoozeUntil = detail.snoozeUntil
         if (activeSnoozeUntil != null && isThreadSnoozed(activeSnoozeUntil)) {
@@ -1720,13 +1834,15 @@ private fun ThreadDetailPane(
             }
         }
 
-        MessageRoleFilterBar(
-            selected = messageRoleFilter,
-            totalCount = detail.messages.size,
-            conversationCount = conversationMessageCount,
-            toolCount = toolMessageCount,
-            onSelect = { messageRoleFilter = it }
-        )
+        if (!compact) {
+            MessageRoleFilterBar(
+                selected = messageRoleFilter,
+                totalCount = detail.messages.size,
+                conversationCount = conversationMessageCount,
+                toolCount = toolMessageCount,
+                onSelect = { messageRoleFilter = it }
+            )
+        }
 
         HorizontalDivider()
 
@@ -2755,7 +2871,7 @@ internal fun AgentBadge(agent: String) {
 }
 
 @Composable
-private fun StatusDot(status: String) {
+internal fun StatusDot(status: String) {
     val color = when (status) {
         "running" -> Color(0xFF2E7D32)
         "waiting_input" -> Color(0xFFEF6C00)
@@ -2771,7 +2887,7 @@ private fun StatusDot(status: String) {
 }
 
 @Composable
-private fun statusLabel(status: String): String = when (status) {
+internal fun statusLabel(status: String): String = when (status) {
     "running" -> stringResource(R.string.status_running)
     "waiting_input" -> stringResource(R.string.status_waiting)
     "error" -> stringResource(R.string.status_error)

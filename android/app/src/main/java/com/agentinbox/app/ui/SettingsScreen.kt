@@ -175,6 +175,10 @@ fun SettingsScreen(
     onSnippetMaxLinesChange: (Int) -> Unit,
     onInboxListFontScaleChange: (Float) -> Unit = {},
     onConversationFontScaleChange: (Float) -> Unit = {},
+    onSplitGridEnabledChange: (Boolean) -> Unit = {},
+    onSplitColumnsChange: (Int) -> Unit = {},
+    onSplitRowsChange: (Int) -> Unit = {},
+    onSplitAutoFitChange: (Boolean) -> Unit = {},
     onDefaultAgentChange: (String) -> Unit,
     onDefaultWorkspaceChange: (String) -> Unit,
     onBrowseWorkspaces: (String?) -> Unit,
@@ -498,6 +502,94 @@ fun SettingsScreen(
                         scale = state.settings.conversationFontScale,
                         onScaleChange = onConversationFontScaleChange
                     )
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_split_grid),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_split_grid_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = state.settings.splitGridEnabled,
+                            onCheckedChange = onSplitGridEnabledChange
+                        )
+                    }
+
+                    if (state.settings.splitGridEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_split_columns),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                (1..4).forEach { cols ->
+                                    FilterChip(
+                                        selected = state.settings.splitColumns == cols,
+                                        onClick = { onSplitColumnsChange(cols) },
+                                        label = { Text("$cols") }
+                                    )
+                                }
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_split_rows),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                (1..4).forEach { rowsCount ->
+                                    FilterChip(
+                                        selected = state.settings.splitRows == rowsCount,
+                                        onClick = { onSplitRowsChange(rowsCount) },
+                                        label = { Text("$rowsCount") }
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.settings_split_summary,
+                                state.settings.splitColumns,
+                                state.settings.splitRows,
+                                state.settings.splitColumns * state.settings.splitRows
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_split_auto_fit),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_split_auto_fit_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = state.settings.splitAutoFit,
+                                onCheckedChange = onSplitAutoFitChange
+                            )
+                        }
+                    }
                 }
             }
 

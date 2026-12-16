@@ -60,6 +60,7 @@ import com.agentinbox.app.data.WorkspaceBrowseResponse
 import com.agentinbox.app.data.defaultReplyShortcuts
 import com.agentinbox.app.data.toSyncedWorkspace
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -160,7 +161,23 @@ data class InboxUiState(
     // 一覧のスクロール位置（プロセス再起動をまたいだ復元用）。restored=true になって初めて適用する
     val listScrollIndex: Int = 0,
     val listScrollOffset: Int = 0,
-    val listScrollRestored: Boolean = false
+    val listScrollRestored: Boolean = false,
+    // ---- マルチセッショングリッド（スレッドIDキーの独立状態） ----
+    val splitPanes: List<String> = emptyList(),
+    val activeSplitSlot: Int = 0,
+    val paneDetails: Map<String, ThreadDetail> = emptyMap(),
+    val paneLoading: Set<String> = emptySet(),
+    val paneRunStatuses: Map<String, ThreadRunStatus> = emptyMap(),
+    val paneQueues: Map<String, ThreadQueueResponse> = emptyMap(),
+    val paneContext: Map<String, ContextUsageResponse> = emptyMap(),
+    val paneSending: Set<String> = emptySet(),
+    val paneCancelling: Set<String> = emptySet(),
+    val paneRewinding: Set<String> = emptySet(),
+    val paneHasOlder: Set<String> = emptySet(),
+    val paneLoadingOlder: Set<String> = emptySet(),
+    val paneUploading: Set<String> = emptySet(),
+    val paneTotalMessages: Map<String, Int> = emptyMap(),
+    val paneCancellingQueueItem: Map<String, String> = emptyMap()
 ) {
     fun pendingAttachmentsFor(threadId: String?): List<UploadResponse> {
         return threadId?.let { draftAttachments[it] }.orEmpty()
@@ -229,6 +246,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(InboxUiState())
     val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
     private var replyPollJob: Job? = null
+    private var panePollJob: Job? = null
     private var listPollJob: Job? = null
     private var draftSaveJob: Job? = null
     private var searchJob: Job? = null
@@ -305,6 +323,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     loadModels("opencode")
                     browseWorkspaces(null)
                     checkForUpdate(silent = true)
+                    restoreSplitPanes()
                 }
             }
         }
@@ -1803,10 +1822,33 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                             )
                     } else d
                 }
+                val updatedPaneDetail = _uiState.value.paneDetails[updated.id]?.let { d ->
+                    d.copy(
+                        title = updated.title,
+                        unread = updated.unread,
+                        starred = updated.starred,
+                        archived = updated.archived,
+                        labels = updated.labels,
+                        pinned = updated.pinned,
+                        customTitle = updated.customTitle,
+                        note = updated.note,
+                        snoozeUntil = updated.snoozeUntil,
+                        execPolicy = updated.execPolicy
+                    )
+                }
+                val currentSlots = _uiState.value.splitPanes
+                val nextSlots = if (updated.archived) {
+                    currentSlots.map { if (it == updated.id) "" else it }
+                } else currentSlots
+                if (nextSlots != currentSlots) persistSplitPanes(nextSlots)
                 _uiState.update {
                     it.copy(
                         threads = newList,
                         selectedDetail = newDetail,
+                        paneDetails = if (updatedPaneDetail != null) {
+                            it.paneDetails + (updated.id to updatedPaneDetail)
+                        } else it.paneDetails,
+                        splitPanes = nextSlots,
                         selectedThreadId = if (updated.archived && it.selectedThreadId == updated.id) null else it.selectedThreadId
                     )
                 }
@@ -2095,6 +2137,22 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             store.saveInboxListFontScale(scale)
         }
+    }
+
+    fun updateSplitGridEnabled(enabled: Boolean) {
+        viewModelScope.launch { store.saveSplitGridEnabled(enabled) }
+    }
+
+    fun updateSplitColumns(columns: Int) {
+        viewModelScope.launch { store.saveSplitColumns(columns) }
+    }
+
+    fun updateSplitRows(rows: Int) {
+        viewModelScope.launch { store.saveSplitRows(rows) }
+    }
+
+    fun updateSplitAutoFit(enabled: Boolean) {
+        viewModelScope.launch { store.saveSplitAutoFit(enabled) }
     }
 
     fun syncPreferencesFromServer() {
@@ -2584,8 +2642,520 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(uploadActionMessage = null) }
     }
 
+    // ================= マルチセッショングリッド =================
+
+    private fun persistSplitPanes(slots: List<String>) {
+        viewModelScope.launch { runCatching { store.saveSplitPanes(slots) } }
+    }
+
+    private fun restoreSplitPanes() {
+        viewModelScope.launch {
+            val saved = runCatching { store.splitPanesFlow.first() }
+                .getOrNull().orEmpty().take(MAX_SPLIT_PANES)
+            if (saved.isEmpty()) return@launch
+            _uiState.update { state ->
+                if (state.splitPanes.isEmpty()) state.copy(splitPanes = saved) else state
+            }
+            saved.filter { it.isNotBlank() }.distinct().forEach { id -> loadPaneThread(id) }
+            ensurePanePolling()
+        }
+    }
+
+    fun focusSplitPane(slot: Int) {
+        val id = _uiState.value.splitPanes.getOrNull(slot).orEmpty()
+        _uiState.update { state ->
+            state.copy(
+                activeSplitSlot = slot,
+                selectedThreadId = if (id.isNotBlank()) id else state.selectedThreadId
+            )
+        }
+        if (id.isNotBlank() && _uiState.value.paneDetails[id] == null) loadPaneThread(id)
+    }
+
+    fun assignSplitPane(slot: Int, threadId: String) {
+        if (slot < 0 || slot >= MAX_SPLIT_PANES || threadId.isBlank()) return
+        val existing = _uiState.value.splitPanes.indexOf(threadId)
+        if (existing >= 0 && existing != slot) {
+            focusSplitPane(existing)
+            return
+        }
+        _uiState.update { state ->
+            val next = state.splitPanes.toMutableList()
+            while (next.size <= slot) next.add("")
+            next[slot] = threadId
+            state.copy(splitPanes = next, activeSplitSlot = slot, selectedThreadId = threadId)
+        }
+        persistSplitPanes(_uiState.value.splitPanes)
+        loadPaneThread(threadId)
+        ensurePanePolling()
+    }
+
+    fun clearSplitPane(slot: Int) {
+        _uiState.update { state ->
+            if (slot !in state.splitPanes.indices) {
+                state
+            } else {
+                val next = state.splitPanes.toMutableList()
+                next[slot] = ""
+                state.copy(splitPanes = next)
+            }
+        }
+        persistSplitPanes(_uiState.value.splitPanes)
+    }
+
+    fun cycleSplitPaneThread(slot: Int, delta: Int) {
+        val state = _uiState.value
+        val currentId = state.splitPanes.getOrNull(slot).orEmpty()
+        val nextId = resolveAdjacentThreadId(state.filteredThreads(), currentId, delta) ?: return
+        assignSplitPane(slot, nextId)
+    }
+
+    fun loadPaneThread(threadId: String) {
+        if (threadId.isBlank()) return
+        val auth = _uiState.value.auth ?: return
+        _uiState.update { it.copy(paneLoading = it.paneLoading + threadId) }
+        viewModelScope.launch {
+            val summary = _uiState.value.threads.find { it.id == threadId }
+            var hasOlder = false
+            var total = 0
+            val paged = if (summary != null && summary.messageCount > MESSAGE_PAGE_SIZE) {
+                val page = runCatching {
+                    BridgeApiClient.getThreadMessages(
+                        baseUrl = auth.baseUrl,
+                        accessToken = auth.accessToken,
+                        threadId = threadId,
+                        limit = MESSAGE_PAGE_SIZE,
+                        offset = 0,
+                        order = "desc"
+                    )
+                }.getOrNull()
+                if (page != null) {
+                    hasOlder = page.hasMore
+                    total = page.total
+                    summary.toThreadDetail(page.items.asReversed())
+                } else null
+            } else null
+            val resolved = paged ?: runCatching {
+                BridgeApiClient.getThreadDetail(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId
+                )
+            }.getOrNull()
+            if (resolved == null) {
+                _uiState.update { it.copy(paneLoading = it.paneLoading - threadId) }
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    paneDetails = state.paneDetails + (threadId to resolved),
+                    paneLoading = state.paneLoading - threadId,
+                    paneHasOlder = if (hasOlder) state.paneHasOlder + threadId else state.paneHasOlder - threadId,
+                    paneLoadingOlder = state.paneLoadingOlder - threadId,
+                    paneTotalMessages = state.paneTotalMessages + (threadId to if (total > 0) total else resolved.messages.size)
+                )
+            }
+            if (resolved.unread) applyStatePatch(threadId, ThreadStatePatch(unread = false))
+            refreshPaneContext(threadId)
+            refreshPaneQueue(threadId)
+            ensurePanePolling()
+        }
+    }
+
+    fun loadOlderPaneMessages(threadId: String) {
+        val state = _uiState.value
+        val auth = state.auth ?: return
+        val detail = state.paneDetails[threadId] ?: return
+        if (threadId in state.paneLoadingOlder || threadId !in state.paneHasOlder) return
+        val offset = detail.messages.size
+        _uiState.update { it.copy(paneLoadingOlder = it.paneLoadingOlder + threadId) }
+        viewModelScope.launch {
+            runCatching {
+                BridgeApiClient.getThreadMessages(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId,
+                    limit = MESSAGE_PAGE_SIZE,
+                    offset = offset,
+                    order = "desc"
+                )
+            }.onSuccess { resp ->
+                _uiState.update { cur ->
+                    val curDetail = cur.paneDetails[threadId]
+                    if (curDetail == null) {
+                        cur.copy(paneLoadingOlder = cur.paneLoadingOlder - threadId)
+                    } else {
+                        cur.copy(
+                            paneDetails = cur.paneDetails + (threadId to curDetail.copy(
+                                messages = mergeOlderMessages(curDetail.messages, resp.items)
+                            )),
+                            paneHasOlder = if (resp.hasMore) cur.paneHasOlder + threadId else cur.paneHasOlder - threadId,
+                            paneTotalMessages = cur.paneTotalMessages + (threadId to resp.total),
+                            paneLoadingOlder = cur.paneLoadingOlder - threadId
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(paneLoadingOlder = it.paneLoadingOlder - threadId) }
+                handleApiError(err)
+            }
+        }
+    }
+
+    fun sendPaneReply(threadId: String, message: String, clearDraft: Boolean = true) {
+        val auth = _uiState.value.auth ?: return
+        val state = _uiState.value
+        val detail = state.paneDetails[threadId] ?: return
+        if (threadId.startsWith("pending-new-") || threadId in state.paneSending) return
+        val attachments = if (clearDraft) state.pendingAttachmentsFor(threadId) else emptyList()
+        val trimmed = message.trim()
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
+        val composed = if (attachments.isEmpty()) {
+            trimmed
+        } else {
+            val attBlock = attachments.joinToString("\n") { "- ${it.path}" }
+            if (trimmed.isEmpty()) "[Attachments]\n$attBlock" else "$trimmed\n\n[Attachments]\n$attBlock"
+        }
+        val isRunActive = isRunActiveForThread(
+            detailStatus = detail.status,
+            runStatus = state.paneRunStatuses[threadId],
+            threadId = threadId
+        )
+        _uiState.update { it.copy(paneSending = it.paneSending + threadId, errorMessage = null) }
+        viewModelScope.launch {
+            if (resolveReplyRoute(isRunActive) == ReplyRoute.ENQUEUE) {
+                val res = runCatching {
+                    BridgeApiClient.enqueueReply(
+                        baseUrl = auth.baseUrl,
+                        accessToken = auth.accessToken,
+                        threadId = threadId,
+                        message = composed
+                    )
+                }.getOrElse { err ->
+                    _uiState.update { it.copy(paneSending = it.paneSending - threadId) }
+                    handleApiError(err)
+                    return@launch
+                }
+                val queue = runCatching {
+                    BridgeApiClient.getThreadQueue(auth.baseUrl, auth.accessToken, threadId)
+                }.getOrNull()
+                val dispatched = res.status == "dispatched"
+                _uiState.update { cur ->
+                    val updatedDetail = cur.paneDetails[threadId]?.let { d ->
+                        d.copy(status = "running")
+                    }
+                    cur.copy(
+                        paneSending = cur.paneSending - threadId,
+                        drafts = if (clearDraft) cur.drafts - threadId else cur.drafts,
+                        draftAttachments = if (clearDraft) cur.draftAttachments - threadId else cur.draftAttachments,
+                        paneDetails = if (updatedDetail != null) cur.paneDetails + (threadId to updatedDetail) else cur.paneDetails,
+                        paneQueues = if (queue != null) cur.paneQueues + (threadId to queue) else cur.paneQueues,
+                        paneRunStatuses = if (dispatched) {
+                            cur.paneRunStatuses + (threadId to ThreadRunStatus(
+                                threadId = threadId,
+                                agent = detail.agent,
+                                running = true,
+                                startedAt = queue?.items?.firstOrNull()?.createdAt ?: "",
+                                tail = emptyList()
+                            ))
+                        } else cur.paneRunStatuses,
+                        threads = cur.threads.map { if (it.id == threadId) it.copy(status = "running") else it }
+                    )
+                }
+            } else {
+                val res = runCatching {
+                    BridgeApiClient.sendReply(
+                        baseUrl = auth.baseUrl,
+                        accessToken = auth.accessToken,
+                        threadId = threadId,
+                        message = composed
+                    )
+                }.getOrElse { err ->
+                    if (err is ApiException && shouldQueueAfterReplyConflict(err.code)) {
+                        val queued = runCatching {
+                            BridgeApiClient.enqueueReply(
+                                baseUrl = auth.baseUrl,
+                                accessToken = auth.accessToken,
+                                threadId = threadId,
+                                message = composed
+                            )
+                        }.getOrNull()
+                        _uiState.update { cur ->
+                            cur.copy(
+                                paneSending = cur.paneSending - threadId,
+                                paneDetails = cur.paneDetails[threadId]?.let { d ->
+                                    cur.paneDetails + (threadId to d.copy(status = "running"))
+                                } ?: cur.paneDetails,
+                                threads = cur.threads.map {
+                                    if (it.id == threadId) it.copy(status = if (queued != null) "running" else it.status) else it
+                                }
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(paneSending = it.paneSending - threadId) }
+                        handleApiError(err)
+                    }
+                    return@launch
+                }
+                val optimistic = ThreadMessage(
+                    id = "local-${System.currentTimeMillis()}",
+                    role = "user",
+                    content = composed,
+                    toolName = null,
+                    timestamp = res.queuedAt
+                )
+                _uiState.update { cur ->
+                    val updatedDetail = cur.paneDetails[threadId]?.let { d ->
+                        d.copy(status = "running", messages = d.messages + optimistic)
+                    }
+                    cur.copy(
+                        paneSending = cur.paneSending - threadId,
+                        drafts = if (clearDraft) cur.drafts - threadId else cur.drafts,
+                        draftAttachments = if (clearDraft) cur.draftAttachments - threadId else cur.draftAttachments,
+                        paneDetails = if (updatedDetail != null) cur.paneDetails + (threadId to updatedDetail) else cur.paneDetails,
+                        paneRunStatuses = cur.paneRunStatuses + (threadId to ThreadRunStatus(
+                            threadId = threadId,
+                            agent = detail.agent,
+                            running = true,
+                            startedAt = res.queuedAt,
+                            tail = emptyList()
+                        )),
+                        paneQueues = cur.paneQueues - threadId,
+                        threads = cur.threads.map { if (it.id == threadId) it.copy(status = "running") else it }
+                    )
+                }
+            }
+            if (clearDraft) runCatching { store.saveDrafts(_uiState.value.drafts) }
+            ensurePanePolling()
+        }
+    }
+
+    fun cancelPaneRun(threadId: String) {
+        val auth = _uiState.value.auth ?: return
+        if (threadId in _uiState.value.paneCancelling) return
+        _uiState.update { it.copy(paneCancelling = it.paneCancelling + threadId, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                BridgeApiClient.cancelThread(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId
+                )
+            }.onSuccess {
+                _uiState.update { cur ->
+                    val updatedDetail = cur.paneDetails[threadId]?.let { d -> d.copy(status = "idle") }
+                    cur.copy(
+                        paneCancelling = cur.paneCancelling - threadId,
+                        paneDetails = if (updatedDetail != null) cur.paneDetails + (threadId to updatedDetail) else cur.paneDetails,
+                        paneRunStatuses = cur.paneRunStatuses[threadId]?.let { r ->
+                            cur.paneRunStatuses + (threadId to r.copy(running = false))
+                        } ?: cur.paneRunStatuses,
+                        threads = cur.threads.map { if (it.id == threadId) it.copy(status = "idle") else it }
+                    )
+                }
+                loadPaneThread(threadId)
+                refreshThreads(silent = true, refreshDetail = false)
+            }.onFailure { err ->
+                _uiState.update { it.copy(paneCancelling = it.paneCancelling - threadId) }
+                handleApiError(err)
+            }
+        }
+    }
+
+    fun rewindPaneMessage(threadId: String, messageId: String, inclusive: Boolean) {
+        val auth = _uiState.value.auth ?: return
+        if (threadId in _uiState.value.paneRewinding) return
+        _uiState.update { it.copy(paneRewinding = it.paneRewinding + threadId, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                BridgeApiClient.rewindThread(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId,
+                    messageId = messageId,
+                    inclusive = inclusive
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(paneRewinding = it.paneRewinding - threadId) }
+                loadPaneThread(threadId)
+                refreshThreads(silent = true, refreshDetail = false)
+            }.onFailure { err ->
+                _uiState.update { it.copy(paneRewinding = it.paneRewinding - threadId) }
+                handleApiError(err)
+            }
+        }
+    }
+
+    fun cancelPaneQueueItem(threadId: String, itemId: String) {
+        val auth = _uiState.value.auth ?: return
+        if (_uiState.value.paneCancellingQueueItem[threadId] != null) return
+        _uiState.update { it.copy(paneCancellingQueueItem = it.paneCancellingQueueItem + (threadId to itemId)) }
+        viewModelScope.launch {
+            runCatching {
+                BridgeApiClient.deleteQueueItem(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId,
+                    itemId = itemId
+                )
+            }.onSuccess { res ->
+                val removed = runCatching { res.removed }.getOrDefault(true)
+                _uiState.update { cur ->
+                    val current = cur.paneQueues[threadId]
+                    val remaining = current?.items?.filterNot { it.id == itemId } ?: emptyList()
+                    cur.copy(
+                        paneCancellingQueueItem = cur.paneCancellingQueueItem - threadId,
+                        paneQueues = if (current != null) {
+                            cur.paneQueues + (threadId to current.copy(items = remaining, total = remaining.size))
+                        } else cur.paneQueues
+                    )
+                }
+                if (!removed) loadPaneThread(threadId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(paneCancellingQueueItem = it.paneCancellingQueueItem - threadId) }
+                handleApiError(err)
+            }
+        }
+    }
+
+    fun uploadPaneAttachment(threadId: String, uri: Uri) {
+        val auth = _uiState.value.auth ?: return
+        if (threadId in _uiState.value.paneUploading) return
+        _uiState.update { it.copy(paneUploading = it.paneUploading + threadId, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                val resolver = getApplication<Application>().contentResolver
+                val mime = resolver.getType(uri) ?: "application/octet-stream"
+                var filename = "upload.bin"
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) filename = name
+                        }
+                    }
+                }
+                val bytes = withContext(Dispatchers.IO) {
+                    resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Cannot read selected file")
+                }
+                if (bytes.size > 20 * 1024 * 1024) {
+                    throw IllegalArgumentException("File exceeds 20MB limit")
+                }
+                BridgeApiClient.uploadFile(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    filename = filename,
+                    mimeType = mime,
+                    bytes = bytes
+                )
+            }.onSuccess { uploaded ->
+                _uiState.update { cur ->
+                    val current = cur.draftAttachments[threadId].orEmpty()
+                    cur.copy(
+                        paneUploading = cur.paneUploading - threadId,
+                        draftAttachments = cur.draftAttachments + (threadId to (current + uploaded))
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(paneUploading = it.paneUploading - threadId) }
+                handleApiError(err)
+            }
+        }
+    }
+
+    fun removePaneAttachment(threadId: String, path: String) {
+        _uiState.update { state ->
+            val updated = state.draftAttachments[threadId].orEmpty().filterNot { it.path == path }
+            val nextMap = if (updated.isEmpty()) {
+                state.draftAttachments - threadId
+            } else {
+                state.draftAttachments + (threadId to updated)
+            }
+            state.copy(draftAttachments = nextMap)
+        }
+    }
+
+    private fun refreshPaneContext(threadId: String) {
+        val auth = _uiState.value.auth ?: return
+        if (threadId.startsWith("pending-new-")) return
+        viewModelScope.launch {
+            val usage = runCatching {
+                BridgeApiClient.getThreadContext(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId
+                )
+            }.getOrNull() ?: return@launch
+            if (_uiState.value.splitPanes.none { it == threadId }) return@launch
+            _uiState.update { it.copy(paneContext = it.paneContext + (threadId to usage)) }
+        }
+    }
+
+    private fun refreshPaneQueue(threadId: String) {
+        val auth = _uiState.value.auth ?: return
+        viewModelScope.launch {
+            val queue = runCatching {
+                BridgeApiClient.getThreadQueue(
+                    baseUrl = auth.baseUrl,
+                    accessToken = auth.accessToken,
+                    threadId = threadId
+                )
+            }.getOrNull() ?: return@launch
+            if (_uiState.value.splitPanes.none { it == threadId }) return@launch
+            _uiState.update { it.copy(paneQueues = it.paneQueues + (threadId to queue)) }
+        }
+    }
+
+    /** 実行中のペインだけを 2 秒ごとに追従させる。ペインが空になればループ終了。 */
+    private fun ensurePanePolling() {
+        if (panePollJob?.isActive == true) return
+        panePollJob = viewModelScope.launch {
+            while (isActive) {
+                delay(2000)
+                val state = _uiState.value
+                val auth = state.auth ?: break
+                val ids = state.splitPanes.filter { it.isNotBlank() }.distinct()
+                if (ids.isEmpty()) break
+                for (id in ids) {
+                    val detail = _uiState.value.paneDetails[id] ?: continue
+                    val runStatus = _uiState.value.paneRunStatuses[id]
+                    val queue = _uiState.value.paneQueues[id]
+                    val active = detail.status == "running" ||
+                        runStatus?.running == true ||
+                        (queue?.total ?: 0) > 0
+                    if (!active) continue
+                    val fresh = runCatching {
+                        BridgeApiClient.getThreadDetail(auth.baseUrl, auth.accessToken, id)
+                    }.getOrNull() ?: continue
+                    val run = runCatching {
+                        BridgeApiClient.getThreadRun(auth.baseUrl, auth.accessToken, id)
+                    }.getOrNull()
+                    val freshQueue = runCatching {
+                        BridgeApiClient.getThreadQueue(auth.baseUrl, auth.accessToken, id)
+                    }.getOrNull()
+                    _uiState.update { cur ->
+                        cur.copy(
+                            paneDetails = cur.paneDetails + (id to fresh),
+                            paneRunStatuses = if (run != null) cur.paneRunStatuses + (id to run) else cur.paneRunStatuses,
+                            paneQueues = if (freshQueue != null) cur.paneQueues + (id to freshQueue) else cur.paneQueues
+                        )
+                    }
+                    if (detail.status == "running" && fresh.status != "running") {
+                        refreshPaneContext(id)
+                        refreshThreads(silent = true, refreshDetail = false)
+                    }
+                }
+            }
+            panePollJob = null
+        }
+    }
+
     fun disconnect() {
         replyPollJob?.cancel()
+        panePollJob?.cancel()
+        panePollJob = null
         viewModelScope.launch {
             store.clearAuth()
             _uiState.update {
@@ -2609,7 +3179,22 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     sortOrder = ThreadSortOrder.RECENT,
                     hasOlderMessages = false,
                     isLoadingOlderMessages = false,
-                    totalMessageCount = 0
+                    totalMessageCount = 0,
+                    splitPanes = emptyList(),
+                    activeSplitSlot = 0,
+                    paneDetails = emptyMap(),
+                    paneLoading = emptySet(),
+                    paneRunStatuses = emptyMap(),
+                    paneQueues = emptyMap(),
+                    paneContext = emptyMap(),
+                    paneSending = emptySet(),
+                    paneCancelling = emptySet(),
+                    paneRewinding = emptySet(),
+                    paneHasOlder = emptySet(),
+                    paneLoadingOlder = emptySet(),
+                    paneUploading = emptySet(),
+                    paneTotalMessages = emptyMap(),
+                    paneCancellingQueueItem = emptyMap()
                 )
             }
         }
