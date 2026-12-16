@@ -165,16 +165,37 @@ def _clean_line(text: str, max_len: int) -> str:
     return " ".join((text or "").split())[:max_len]
 
 
+# Hermes は context compaction のハンドオフ（要約）を role=user/assistant の通常メッセージ行として
+# 保存する。本文は「[CONTEXT COMPACTION — REFERENCE ONLY] …」で始まる内部状態なので、
+# Agent Inbox の会話には出さない（Hermes 自身も session_search 等で同じ接頭辞を除外している）。
+# 尚、新形式は「[CONTEXT COMPACTION」，旧形式は「[CONTEXT SUMMARY]:」。
+_COMPACTION_PREFIXES = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY]:")
+
+
+def is_compaction_handoff(content: str) -> bool:
+    """context compaction のハンドオフ行（会話に表示しない内部メッセージ）かどうか。"""
+    return (content or "").lstrip(" \t\r\n").startswith(_COMPACTION_PREFIXES)
+
+
 # 一覧・単票で同じ列と式を使う（件数やタイトル規則が経路でズレないように）。
-_HERMES_THREAD_SELECT = """
+# 空行（B87）と compaction ハンドオフは可視件数・タイトル・末尾プレビューの対象から外す。
+_HERMES_VISIBLE_SQL = (
+    "m.active = 1"
+    " AND TRIM(COALESCE(m.content, '')) <> ''"
+    " AND LTRIM(COALESCE(m.content, ''), ' ' || char(9) || char(10) || char(13))"
+    " NOT LIKE '[CONTEXT COMPACTION%'"
+    " AND LTRIM(COALESCE(m.content, ''), ' ' || char(9) || char(10) || char(13))"
+    " NOT LIKE '[CONTEXT SUMMARY]:%'"
+)
+_HERMES_THREAD_SELECT = f"""
     SELECT
         s.id, s.display_name, s.title, s.cwd,
         s.last_activity_at, s.started_at, s.last_read_at,
         s.message_count, s.ended_at, s.archived, s.pinned,
         s.last_activity_description,
-        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND TRIM(COALESCE(m.content, '')) <> '') AS visible_message_count,
-        (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS first_user_msg,
-        (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.active = 1 AND m.role IN ('assistant', 'user') ORDER BY m.id DESC LIMIT 1) AS last_msg
+        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND {_HERMES_VISIBLE_SQL}) AS visible_message_count,
+        (SELECT m.content FROM messages m WHERE m.session_id = s.id AND {_HERMES_VISIBLE_SQL} AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS first_user_msg,
+        (SELECT m.content FROM messages m WHERE m.session_id = s.id AND {_HERMES_VISIBLE_SQL} AND m.role IN ('assistant', 'user') ORDER BY m.id DESC LIMIT 1) AS last_msg
     FROM sessions s
 """
 
@@ -827,12 +848,11 @@ class HermesAdapter:
         rows = _cached_rows(
             ("hermes:list_thread_flags",),
             db_path,
-            """
+            f"""
             SELECT
                 s.id, s.archived, s.pinned, s.last_read_at, s.ended_at, s.last_activity_at,
                 (SELECT 1 FROM messages m
-                 WHERE m.session_id = s.id AND m.active = 1
-                   AND TRIM(COALESCE(m.content, '')) <> ''
+                 WHERE m.session_id = s.id AND {_HERMES_VISIBLE_SQL}
                  LIMIT 1) AS has_visible
             FROM sessions s
             WHERE COALESCE(s.hidden, 0) = 0
@@ -931,6 +951,8 @@ class HermesAdapter:
             (session_id,),
         ).fetchall()
 
+        # context compaction のハンドオフは内部状態なので会話には返さない
+        # （_HERMES_THREAD_SELECT の可視件数・タイトルからも同じ基準で除外している）。
         return [
             ThreadMessage(
                 id=str(row["id"]),
@@ -940,6 +962,7 @@ class HermesAdapter:
                 timestamp=to_iso_utc(row["timestamp"]),
             )
             for row in rows
+            if not is_compaction_handoff(row["content"])
         ]
 
     @staticmethod
