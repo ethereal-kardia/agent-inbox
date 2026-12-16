@@ -551,6 +551,16 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 空きペインの「新規セッション」から開く。
+     * そのスロットをアクティブにしておくので、作成完了時の selectThread(created.id) が
+     * 同じスロットへ割り当てられ、グリッド表示に戻って新スレッドがそのペインに入る。
+     */
+    fun openNewSessionInPane(slot: Int) {
+        _uiState.update { it.copy(activeSplitSlot = slot.coerceIn(0, MAX_SPLIT_PANES - 1)) }
+        openNewSession()
+    }
+
     fun openNewSession() {
         replyPollJob?.cancel()
         val defaultAgent = _uiState.value.settings.defaultAgent
@@ -580,6 +590,17 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
         draftSaveJob?.cancel()
         viewModelScope.launch { runCatching { store.saveDrafts(_uiState.value.drafts) } }
+        val st = _uiState.value
+        if (st.settings.splitGridEnabled) {
+            // グリッド表示中はキャンセルで一覧へ落とさずグリッドへ戻す
+            // （アクティブペインのスレッド→最初の非空スレッドの順で復帰先を選ぶ）
+            val back = st.splitPanes.getOrNull(st.activeSplitSlot).orEmpty()
+                .ifBlank { st.splitPanes.firstOrNull { it.isNotBlank() }.orEmpty() }
+            if (back.isNotBlank()) {
+                selectThread(back)
+                return
+            }
+        }
         selectThread(null)
     }
 

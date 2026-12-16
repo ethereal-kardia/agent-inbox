@@ -255,6 +255,7 @@ class MainActivity : ComponentActivity() {
                             onLoadOlderMessages = { viewModel.loadOlderMessages() },
                             onLoadModels = { viewModel.loadModels(it) },
                             onOpenNewSession = { viewModel.openNewSession() },
+                            onOpenNewSessionInPane = { slot -> viewModel.openNewSessionInPane(slot) },
                             onCancelNewSession = { viewModel.cancelNewSession() },
                             onCreateSession = { agent, prompt, ws, model, ctxLen, reasoning, execPolicy, clearDraft ->
                                 viewModel.createNewSession(agent, prompt, ws, model, ctxLen, reasoning, execPolicy, clearDraft)

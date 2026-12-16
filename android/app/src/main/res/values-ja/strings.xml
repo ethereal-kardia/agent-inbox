@@ -125,6 +125,8 @@
     <string name="settings_split_summary">設定: %1$d×%2$d（最大%3$dセッション）</string>
     <string name="split_pane_empty">ペイン %1$d（空き）</string>
     <string name="split_pane_pick">セッションを選択</string>
+    <string name="split_pane_new">新規セッション</string>
+    <string name="split_pane_creating">作成中…</string>
     <string name="split_pane_close">ペインを閉じる</string>
     <string name="split_pane_loading">読み込み中…</string>
     <string name="split_pane_picker_title">ペイン %1$d のセッションを選択</string>

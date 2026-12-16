@@ -229,6 +229,7 @@ fun InboxScreen(
     onLoadOlderMessages: () -> Unit = {},
     onLoadModels: (String) -> Unit,
     onOpenNewSession: () -> Unit,
+    onOpenNewSessionInPane: (Int) -> Unit = {},
     onCreateSession: (agent: String, prompt: String, workspace: String?, model: String?, contextLength: Int?, reasoningEffort: String?, execPolicy: String, clearDraft: Boolean) -> Unit,
     onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
     onUploadAttachment: (Uri) -> Unit,
@@ -554,6 +555,7 @@ fun InboxScreen(
                                 onExportThread = onExportThread,
                                 onUpdateShortcuts = onUpdateShortcuts,
                                 onOpenNewSession = onOpenNewSession,
+                                onNewSessionInPane = onOpenNewSessionInPane,
                                 onConversationFontScaleChange = onConversationFontScaleChange,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
@@ -688,6 +690,7 @@ fun InboxScreen(
                                 onExportThread = onExportThread,
                                 onUpdateShortcuts = onUpdateShortcuts,
                                 onOpenNewSession = onOpenNewSession,
+                                onNewSessionInPane = onOpenNewSessionInPane,
                                 onConversationFontScaleChange = onConversationFontScaleChange,
                                 modifier = Modifier.fillMaxSize()
                             )

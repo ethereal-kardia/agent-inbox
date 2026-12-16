@@ -89,6 +89,7 @@ internal fun SplitGridArea(
     onExportThread: (String, Boolean, Boolean, (ThreadExportResponse) -> Unit) -> Unit,
     onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
     onOpenNewSession: () -> Unit,
+    onNewSessionInPane: (Int) -> Unit = {},
     onConversationFontScaleChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -126,11 +127,17 @@ internal fun SplitGridArea(
                     val threadId = state.splitPanes.getOrNull(slot).orEmpty()
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         if (threadId.isBlank()) {
-                            SplitEmptyPane(
-                                slot = slot,
-                                isActive = state.activeSplitSlot == slot,
-                                onPick = { pickerSlot = slot }
-                            )
+                            if (state.isCreatingSession && state.activeSplitSlot == slot) {
+                                // 新規セッション送信直後〜実スレッド出現まではこのスロットで作成中を出す
+                                SplitPaneCreating(isActive = true)
+                            } else {
+                                SplitEmptyPane(
+                                    slot = slot,
+                                    isActive = state.activeSplitSlot == slot,
+                                    onPick = { pickerSlot = slot },
+                                    onNewSession = { onNewSessionInPane(slot) }
+                                )
+                            }
                         } else {
                             SplitPaneCell(
                                 slot = slot,
@@ -178,10 +185,37 @@ internal fun SplitGridArea(
 }
 
 @Composable
+private fun SplitPaneCreating(isActive: Boolean) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                if (isActive) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerLowest
+            )
+            .then(
+                if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+        Spacer(modifier = Modifier.size(8.dp))
+        Text(
+            text = stringResource(R.string.split_pane_creating),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun SplitEmptyPane(
     slot: Int,
     isActive: Boolean,
-    onPick: () -> Unit
+    onPick: () -> Unit,
+    onNewSession: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -208,6 +242,10 @@ private fun SplitEmptyPane(
         Spacer(modifier = Modifier.size(8.dp))
         OutlinedButton(onClick = onPick) {
             Text(stringResource(R.string.split_pane_pick))
+        }
+        Spacer(modifier = Modifier.size(4.dp))
+        TextButton(onClick = onNewSession) {
+            Text(stringResource(R.string.split_pane_new))
         }
     }
 }
