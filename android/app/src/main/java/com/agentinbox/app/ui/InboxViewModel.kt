@@ -730,6 +730,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     private fun restoreLastThread() {
         if (lastThreadRestoreStarted) return
         lastThreadRestoreStarted = true
+        if (_uiState.value.settings.splitGridEnabled) return
         viewModelScope.launch {
             val lastId = runCatching { store.lastThreadIdFlow.first() }.getOrNull() ?: return@launch
             if (lastId == NEW_SESSION_THREAD_ID || lastId.startsWith("pending-new-")) return@launch
@@ -779,6 +780,18 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         val auth = _uiState.value.auth
         if (auth == null) {
             notificationSelection.hold(threadId)
+            return
+        }
+        // 分割グリッド表示中は、一覧タップと同じ規則でペインに割り当てる
+        // （通知タップ・ウィジェットの行タップ・外部intentから開いた場合も同様）
+        if (_uiState.value.settings.splitGridEnabled) {
+            val st0 = _uiState.value
+            val existingSlot = st0.splitPanes.indexOf(threadId)
+            if (existingSlot >= 0) {
+                focusSplitPane(existingSlot)
+            } else {
+                assignSplitPane(st0.activeSplitSlot.coerceIn(0, MAX_SPLIT_PANES - 1), threadId)
+            }
             return
         }
         if (threadId != NEW_SESSION_THREAD_ID && !threadId.startsWith("pending-new-")) {
