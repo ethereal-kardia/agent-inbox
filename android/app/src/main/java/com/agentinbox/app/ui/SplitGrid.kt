@@ -17,17 +17,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -245,6 +252,52 @@ private fun SplitPaneCell(
 ) {
     val detail = state.paneDetails[threadId]
     val isLoading = threadId in state.paneLoading && detail == null
+    var showRenameDialog by remember(threadId) { mutableStateOf(false) }
+    var renameInput by remember(threadId, detail?.title, detail?.customTitle) {
+        mutableStateOf(detail?.customTitle?.takeIf { it.isNotBlank() } ?: detail?.title.orEmpty())
+    }
+    if (showRenameDialog && detail != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text(stringResource(R.string.rename_thread)) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    placeholder = { Text(stringResource(R.string.rename_thread_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameThread(detail.id, renameInput)
+                        showRenameDialog = false
+                    }
+                ) {
+                    Text(stringResource(R.string.save_title))
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (!detail.customTitle.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                onRenameThread(detail.id, "")
+                                showRenameDialog = false
+                            }
+                        ) {
+                            Text(stringResource(R.string.reset_title))
+                        }
+                    }
+                    TextButton(onClick = { showRenameDialog = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            }
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -263,7 +316,7 @@ private fun SplitPaneCell(
                 if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier
             )
     ) {
-        // ペインのヘッダ（タイトル・状態・フォーカス・閉じる）
+        // ペインのヘッダ（タイトル・状態・名前変更・フォーカス・閉じる）
         Surface(
             tonalElevation = if (isActive) 4.dp else 1.dp,
             color = if (isActive) {
@@ -296,7 +349,16 @@ private fun SplitPaneCell(
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(enabled = detail != null) {
+                            if (isActive && detail != null) {
+                                renameInput = detail.customTitle?.takeIf { it.isNotBlank() } ?: detail.title
+                                showRenameDialog = true
+                            } else {
+                                onFocusPane(slot)
+                            }
+                        }
                 )
                 if (detail != null && detail.status == "running") {
                     Text(
@@ -304,6 +366,22 @@ private fun SplitPaneCell(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                }
+                if (detail != null) {
+                    IconButton(
+                        onClick = {
+                            onFocusPane(slot)
+                            renameInput = detail.customTitle?.takeIf { it.isNotBlank() } ?: detail.title
+                            showRenameDialog = true
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = stringResource(R.string.rename_thread),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
                 IconButton(
                     onClick = { onClearPane(slot) },
