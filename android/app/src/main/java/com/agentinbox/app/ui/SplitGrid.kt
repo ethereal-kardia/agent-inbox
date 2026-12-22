@@ -96,18 +96,16 @@ internal fun SplitGridArea(
                     val slot = row * grid.columns + col
                     val threadId = state.splitPanes.getOrNull(slot).orEmpty()
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        if (threadId.isBlank()) {
-                            if (state.isCreatingSession && state.activeSplitSlot == slot) {
-                                // 新規セッション送信直後〜実スレッド出現まではこのスロットで作成中を出す
-                                SplitPaneCreating(isActive = true)
-                            } else {
-                                SplitEmptyPane(
-                                    slot = slot,
-                                    isActive = state.activeSplitSlot == slot,
-                                    onActivate = { onFocusPane(slot) },
-                                    onNewSession = { onNewSessionInPane(slot) }
-                                )
-                            }
+                        if (state.creatingSplitSlot == slot) {
+                            // 新規セッション送信直後〜実スレッド割当完了までは予約スロットで作成中を出す
+                            SplitPaneCreating(isActive = state.activeSplitSlot == slot)
+                        } else if (threadId.isBlank()) {
+                            SplitEmptyPane(
+                                slot = slot,
+                                isActive = state.activeSplitSlot == slot,
+                                onActivate = { onFocusPane(slot) },
+                                onNewSession = { onNewSessionInPane(slot) }
+                            )
                         } else {
                             SplitPaneCell(
                                 slot = slot,

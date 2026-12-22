@@ -54,3 +54,27 @@ fun paneSlotForListPick(
     val empty = (0 until visibleCount).firstOrNull { slots.getOrNull(it).orEmpty().isBlank() }
     return empty ?: active
 }
+
+/**
+ * 新規セッション作成完了時に割り当てるスロットを決める。
+ * 作成開始時に予約した reservedSlot が表示範囲内でまだ空ならそこへ入れる。
+ * 待ち時間の間に別スレッドが予約スロットへ入ってしまった場合は、
+ * 他の空きスロットを優先し、空きが無ければ reservedSlot へ入れる。
+ */
+fun resolveNewSessionSplitSlot(
+    slots: List<String>,
+    reservedSlot: Int?,
+    activeSlot: Int,
+    visibleCount: Int,
+    threadId: String
+): Int {
+    if (visibleCount <= 0) return 0
+    val existing = slots.indexOf(threadId)
+    if (existing in 0 until visibleCount) return existing
+    if (reservedSlot != null && reservedSlot in 0 until visibleCount) {
+        if (slots.getOrNull(reservedSlot).orEmpty().isBlank()) return reservedSlot
+        val otherEmpty = (0 until visibleCount).firstOrNull { slots.getOrNull(it).orEmpty().isBlank() }
+        return otherEmpty ?: reservedSlot
+    }
+    return paneSlotForListPick(slots, activeSlot, visibleCount, threadId)
+}

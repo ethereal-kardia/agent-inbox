@@ -165,6 +165,7 @@ data class InboxUiState(
     // ---- マルチセッショングリッド（スレッドIDキーの独立状態） ----
     val splitPanes: List<String> = emptyList(),
     val activeSplitSlot: Int = 0,
+    val creatingSplitSlot: Int? = null,
     val paneDetails: Map<String, ThreadDetail> = emptyMap(),
     val paneLoading: Set<String> = emptySet(),
     val paneRunStatuses: Map<String, ThreadRunStatus> = emptyMap(),
@@ -656,6 +657,18 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
 
+        val reservedSplitSlot: Int? = if (_uiState.value.settings.splitGridEnabled) {
+            val st0 = _uiState.value
+            paneSlotForListPick(
+                slots = st0.splitPanes,
+                activeSlot = st0.activeSplitSlot,
+                visibleCount = visibleSplitPaneCount(),
+                threadId = pendingId
+            )
+        } else {
+            null
+        }
+
         replyPollJob?.cancel()
         viewModelScope.launch {
             _uiState.update {
@@ -664,7 +677,9 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     selectedThreadId = pendingId,
                     selectedDetail = optimisticDetail,
                     isLoadingDetail = false,
-                    errorMessage = null
+                    errorMessage = null,
+                    activeSplitSlot = reservedSplitSlot ?: it.activeSplitSlot,
+                    creatingSplitSlot = reservedSplitSlot
                 )
             }
             runCatching {
@@ -698,36 +713,63 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // 早めに実スレッドへ差し替えつつ、現れない間は諦めずに追い続ける
                 viewModelScope.launch {
-                    val delays = longArrayOf(300L, 500L, 700L, 1000L, 1200L)
-                    val deadline = System.currentTimeMillis() + NEW_SESSION_MATCH_MAX_MINUTES * 60_000L
-                    var attempt = 0
-                    while (System.currentTimeMillis() < deadline) {
-                        delay(if (attempt < delays.size) delays[attempt] else 2500L)
-                        attempt += 1
-                        val currentAuth = _uiState.value.auth ?: return@launch
-                        val res = runCatching {
-                            BridgeApiClient.getThreads(
-                                baseUrl = currentAuth.baseUrl,
-                                accessToken = currentAuth.accessToken,
-                                includeArchived = true,
-                                limit = 150
-                            )
-                        }.getOrNull() ?: continue
+                    try {
+                        val delays = longArrayOf(300L, 500L, 700L, 1000L, 1200L)
+                        val deadline = System.currentTimeMillis() + NEW_SESSION_MATCH_MAX_MINUTES * 60_000L
+                        var attempt = 0
+                        while (System.currentTimeMillis() < deadline) {
+                            delay(if (attempt < delays.size) delays[attempt] else 2500L)
+                            attempt += 1
+                            val currentAuth = _uiState.value.auth ?: return@launch
+                            val res = runCatching {
+                                BridgeApiClient.getThreads(
+                                    baseUrl = currentAuth.baseUrl,
+                                    accessToken = currentAuth.accessToken,
+                                    includeArchived = true,
+                                    limit = 150
+                                )
+                            }.getOrNull() ?: continue
 
-                        _uiState.update { it.copy(threads = res.items) }
-                        store.saveCachedThreads(res.items)
-                        InboxWidget.refreshAll(getApplication())
+                            _uiState.update { it.copy(threads = res.items) }
+                            store.saveCachedThreads(res.items)
+                            InboxWidget.refreshAll(getApplication())
 
-                        val created = res.items.firstOrNull { it.agent == agent && it.id !in existingIds }
-                        if (created != null) {
-                            if (_uiState.value.selectedThreadId == pendingId) {
-                                selectThread(created.id)
-                                startReplyPolling(created.id, 0)
-                            } else {
-                                // 既に別画面へ移っていたら一覧だけ最新化して終わる
-                                refreshThreads()
+                            val created = res.items.firstOrNull { it.agent == agent && it.id !in existingIds }
+                            if (created != null) {
+                                val stNow = _uiState.value
+                                if (stNow.settings.splitGridEnabled) {
+                                    // マルチセッション時は待ち中に他ペインへフォーカスが移っていても
+                                    // 予約スロットへ割り当てて確実にアクティブにする
+                                    val targetSlot = resolveNewSessionSplitSlot(
+                                        slots = stNow.splitPanes,
+                                        reservedSlot = reservedSplitSlot,
+                                        activeSlot = stNow.activeSplitSlot,
+                                        visibleCount = visibleSplitPaneCount(),
+                                        threadId = created.id
+                                    )
+                                    _uiState.update { st ->
+                                        st.copy(
+                                            creatingSplitSlot = if (st.creatingSplitSlot == reservedSplitSlot) null else st.creatingSplitSlot
+                                        )
+                                    }
+                                    assignSplitPane(targetSlot, created.id)
+                                } else if (stNow.selectedThreadId == pendingId) {
+                                    selectThread(created.id)
+                                    startReplyPolling(created.id, 0)
+                                } else {
+                                    // 既に別画面へ移っていたら一覧だけ最新化して終わる
+                                    refreshThreads()
+                                }
+                                return@launch
                             }
-                            return@launch
+                        }
+                    } finally {
+                        if (reservedSplitSlot != null) {
+                            _uiState.update { st ->
+                                st.copy(
+                                    creatingSplitSlot = if (st.creatingSplitSlot == reservedSplitSlot) null else st.creatingSplitSlot
+                                )
+                            }
                         }
                     }
                 }
@@ -735,6 +777,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(
                         isCreatingSession = false,
+                        creatingSplitSlot = if (state.creatingSplitSlot == reservedSplitSlot) null else state.creatingSplitSlot,
                         selectedThreadId = if (state.selectedThreadId == pendingId) NEW_SESSION_THREAD_ID else state.selectedThreadId,
                         selectedDetail = if (state.selectedDetail?.id == pendingId) null else state.selectedDetail
                     )
@@ -3234,6 +3277,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     totalMessageCount = 0,
                     splitPanes = emptyList(),
                     activeSplitSlot = 0,
+                    creatingSplitSlot = null,
                     paneDetails = emptyMap(),
                     paneLoading = emptySet(),
                     paneRunStatuses = emptyMap(),
