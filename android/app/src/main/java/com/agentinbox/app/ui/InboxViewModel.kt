@@ -165,7 +165,8 @@ data class InboxUiState(
     // ---- マルチセッショングリッド（スレッドIDキーの独立状態） ----
     val splitPanes: List<String> = emptyList(),
     val activeSplitSlot: Int = 0,
-    val creatingSplitSlot: Int? = null,
+    val pendingNewSessionSlot: Int? = null,
+    val creatingSplitSlots: Set<Int> = emptySet(),
     val paneDetails: Map<String, ThreadDetail> = emptyMap(),
     val paneLoading: Set<String> = emptySet(),
     val paneRunStatuses: Map<String, ThreadRunStatus> = emptyMap(),
@@ -558,11 +559,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
      * 同じスロットへ割り当てられ、グリッド表示に戻って新スレッドがそのペインに入る。
      */
     fun openNewSessionInPane(slot: Int) {
-        _uiState.update { it.copy(activeSplitSlot = slot.coerceIn(0, MAX_SPLIT_PANES - 1)) }
-        openNewSession()
+        val clamped = slot.coerceIn(0, MAX_SPLIT_PANES - 1)
+        _uiState.update { it.copy(activeSplitSlot = clamped, pendingNewSessionSlot = clamped) }
+        openNewSession(keepPendingSlot = true)
     }
 
-    fun openNewSession() {
+    fun openNewSession(keepPendingSlot: Boolean = false) {
         replyPollJob?.cancel()
         val defaultAgent = _uiState.value.settings.defaultAgent
         _uiState.update {
@@ -570,7 +572,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 selectedThreadId = NEW_SESSION_THREAD_ID,
                 selectedDetail = null,
                 isLoadingDetail = false,
-                errorMessage = null
+                errorMessage = null,
+                pendingNewSessionSlot = if (keepPendingSlot) it.pendingNewSessionSlot else null
             )
         }
         loadModels(defaultAgent)
@@ -585,6 +588,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelNewSession() {
         _uiState.update {
             it.copy(
+                pendingNewSessionSlot = null,
                 drafts = it.drafts - NEW_SESSION_THREAD_ID,
                 draftAttachments = it.draftAttachments - NEW_SESSION_THREAD_ID
             )
@@ -659,11 +663,13 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
 
         val reservedSplitSlot: Int? = if (_uiState.value.settings.splitGridEnabled) {
             val st0 = _uiState.value
-            paneSlotForListPick(
+            val explicit = st0.pendingNewSessionSlot?.takeIf { it in 0 until MAX_SPLIT_PANES }
+            explicit ?: paneSlotForListPick(
                 slots = st0.splitPanes,
                 activeSlot = st0.activeSplitSlot,
                 visibleCount = visibleSplitPaneCount(),
-                threadId = pendingId
+                threadId = pendingId,
+                reservedSlots = st0.creatingSplitSlots
             )
         } else {
             null
@@ -678,8 +684,13 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     selectedDetail = optimisticDetail,
                     isLoadingDetail = false,
                     errorMessage = null,
+                    pendingNewSessionSlot = null,
                     activeSplitSlot = reservedSplitSlot ?: it.activeSplitSlot,
-                    creatingSplitSlot = reservedSplitSlot
+                    creatingSplitSlots = if (reservedSplitSlot != null) {
+                        it.creatingSplitSlots + reservedSplitSlot
+                    } else {
+                        it.creatingSplitSlots
+                    }
                 )
             }
             runCatching {
@@ -740,17 +751,26 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                                 if (stNow.settings.splitGridEnabled) {
                                     // マルチセッション時は待ち中に他ペインへフォーカスが移っていても
                                     // 予約スロットへ割り当てて確実にアクティブにする
+                                    val otherReserved = if (reservedSplitSlot != null) {
+                                        stNow.creatingSplitSlots - reservedSplitSlot
+                                    } else {
+                                        stNow.creatingSplitSlots
+                                    }
                                     val targetSlot = resolveNewSessionSplitSlot(
                                         slots = stNow.splitPanes,
                                         reservedSlot = reservedSplitSlot,
                                         activeSlot = stNow.activeSplitSlot,
-                                        visibleCount = visibleSplitPaneCount(),
-                                        threadId = created.id
+                                        visibleCount = maxOf(
+                                            visibleSplitPaneCount(),
+                                            (reservedSplitSlot ?: -1) + 1
+                                        ),
+                                        threadId = created.id,
+                                        reservedSlots = otherReserved
                                     )
-                                    _uiState.update { st ->
-                                        st.copy(
-                                            creatingSplitSlot = if (st.creatingSplitSlot == reservedSplitSlot) null else st.creatingSplitSlot
-                                        )
+                                    if (reservedSplitSlot != null) {
+                                        _uiState.update { st ->
+                                            st.copy(creatingSplitSlots = st.creatingSplitSlots - reservedSplitSlot)
+                                        }
                                     }
                                     assignSplitPane(targetSlot, created.id)
                                 } else if (stNow.selectedThreadId == pendingId) {
@@ -766,9 +786,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     } finally {
                         if (reservedSplitSlot != null) {
                             _uiState.update { st ->
-                                st.copy(
-                                    creatingSplitSlot = if (st.creatingSplitSlot == reservedSplitSlot) null else st.creatingSplitSlot
-                                )
+                                st.copy(creatingSplitSlots = st.creatingSplitSlots - reservedSplitSlot)
                             }
                         }
                     }
@@ -777,7 +795,11 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(
                         isCreatingSession = false,
-                        creatingSplitSlot = if (state.creatingSplitSlot == reservedSplitSlot) null else state.creatingSplitSlot,
+                        creatingSplitSlots = if (reservedSplitSlot != null) {
+                            state.creatingSplitSlots - reservedSplitSlot
+                        } else {
+                            state.creatingSplitSlots
+                        },
                         selectedThreadId = if (state.selectedThreadId == pendingId) NEW_SESSION_THREAD_ID else state.selectedThreadId,
                         selectedDetail = if (state.selectedDetail?.id == pendingId) null else state.selectedDetail
                     )
@@ -855,7 +877,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                 slots = st0.splitPanes,
                 activeSlot = st0.activeSplitSlot,
                 visibleCount = visibleSplitPaneCount(),
-                threadId = threadId
+                threadId = threadId,
+                reservedSlots = st0.creatingSplitSlots
             )
             assignSplitPane(slot, threadId)
             return
@@ -2736,8 +2759,17 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** いま表示しているグリッドのペイン数（画面の向きと設定から）。 */
+    private var reportedVisibleSplitPaneCount: Int? = null
+
+    fun updateVisibleSplitPaneCount(count: Int) {
+        if (count in 1..MAX_SPLIT_PANES) {
+            reportedVisibleSplitPaneCount = count
+        }
+    }
+
+    /** いま表示しているグリッドのペイン数（InboxScreen の実測値を優先し、未報告時のみ向き設定から算出）。 */
     private fun visibleSplitPaneCount(): Int {
+        reportedVisibleSplitPaneCount?.let { return it }
         val s = _uiState.value.settings
         val landscape = getApplication<Application>().resources.configuration.orientation ==
             android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -3277,7 +3309,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     totalMessageCount = 0,
                     splitPanes = emptyList(),
                     activeSplitSlot = 0,
-                    creatingSplitSlot = null,
+                    pendingNewSessionSlot = null,
+                    creatingSplitSlots = emptySet(),
                     paneDetails = emptyMap(),
                     paneLoading = emptySet(),
                     paneRunStatuses = emptyMap(),

@@ -243,6 +243,7 @@ fun InboxScreen(
     onAssignPane: (Int, String) -> Unit = { _, _ -> },
     onFocusPane: (Int) -> Unit = {},
     onClearPane: (Int) -> Unit = {},
+    onVisibleSplitPaneCountChange: (Int) -> Unit = {},
     onSendPaneReply: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onCancelPaneRun: (String) -> Unit = {},
     onRewindPaneMessage: (String, String, Boolean) -> Unit = { _, _, _ -> },
@@ -364,6 +365,9 @@ fun InboxScreen(
                 isLandscape = maxWidth > maxHeight
             )
         }
+        LaunchedEffect(effectiveGrid.count) {
+            onVisibleSplitPaneCountChange(effectiveGrid.count)
+        }
         val handleGridThreadPick: (String) -> Unit = { threadId ->
             // 一覧で触ったスレッドは「表示中ならそのペインへ」「未表示ならアクティブペインを切替」
             val existing = state.splitPanes.indexOf(threadId)
@@ -374,7 +378,8 @@ fun InboxScreen(
                     slots = state.splitPanes,
                     activeSlot = state.activeSplitSlot,
                     visibleCount = effectiveGrid.count,
-                    threadId = threadId
+                    threadId = threadId,
+                    reservedSlots = state.creatingSplitSlots
                 )
                 onAssignPane(slot, threadId)
             }

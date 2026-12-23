@@ -44,37 +44,49 @@ fun paneSlotForListPick(
     slots: List<String>,
     activeSlot: Int,
     visibleCount: Int,
-    threadId: String
+    threadId: String,
+    reservedSlots: Set<Int> = emptySet()
 ): Int {
     if (visibleCount <= 0) return 0
     val existing = slots.indexOf(threadId)
     if (existing in 0 until visibleCount) return existing
     val active = activeSlot.coerceIn(0, visibleCount - 1)
-    if (slots.getOrNull(active).orEmpty().isBlank()) return active
-    val empty = (0 until visibleCount).firstOrNull { slots.getOrNull(it).orEmpty().isBlank() }
-    return empty ?: active
+    fun isFree(idx: Int): Boolean =
+        slots.getOrNull(idx).orEmpty().isBlank() && idx !in reservedSlots
+    if (isFree(active)) return active
+    val empty = (0 until visibleCount).firstOrNull { isFree(it) }
+    if (empty != null) return empty
+    // 全枠が埋まっている／予約中の場合、予約中スロットは奪わずに非予約スロットを優先する
+    if (active !in reservedSlots) return active
+    val unreserved = (0 until visibleCount).firstOrNull { it !in reservedSlots }
+    return unreserved ?: active
 }
 
 /**
  * 新規セッション作成完了時に割り当てるスロットを決める。
  * 作成開始時に予約した reservedSlot が表示範囲内でまだ空ならそこへ入れる。
  * 待ち時間の間に別スレッドが予約スロットへ入ってしまった場合は、
- * 他の空きスロットを優先し、空きが無ければ reservedSlot へ入れる。
+ * 他の空きスロット（他の作成予約を除く）を優先し、空きが無ければ reservedSlot へ入れる。
  */
 fun resolveNewSessionSplitSlot(
     slots: List<String>,
     reservedSlot: Int?,
     activeSlot: Int,
     visibleCount: Int,
-    threadId: String
+    threadId: String,
+    reservedSlots: Set<Int> = emptySet()
 ): Int {
     if (visibleCount <= 0) return 0
     val existing = slots.indexOf(threadId)
     if (existing in 0 until visibleCount) return existing
     if (reservedSlot != null && reservedSlot in 0 until visibleCount) {
         if (slots.getOrNull(reservedSlot).orEmpty().isBlank()) return reservedSlot
-        val otherEmpty = (0 until visibleCount).firstOrNull { slots.getOrNull(it).orEmpty().isBlank() }
+        val otherEmpty = (0 until visibleCount).firstOrNull {
+            it != reservedSlot &&
+                slots.getOrNull(it).orEmpty().isBlank() &&
+                it !in reservedSlots
+        }
         return otherEmpty ?: reservedSlot
     }
-    return paneSlotForListPick(slots, activeSlot, visibleCount, threadId)
+    return paneSlotForListPick(slots, activeSlot, visibleCount, threadId, reservedSlots)
 }

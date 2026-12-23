@@ -115,4 +115,41 @@ class SplitLayoutTest {
             )
         )
     }
+
+    @Test
+    fun listPickDoesNotStealReservedCreatingSlot() {
+        // slot 0 が新規作成予約中(空文字)のとき、activeSlot=0 でも一覧タップは slot 0 を奪わず slot 1 へ入る
+        assertEquals(
+            1,
+            paneSlotForListPick(
+                slots = listOf("", ""),
+                activeSlot = 0,
+                visibleCount = 2,
+                threadId = "existing-1",
+                reservedSlots = setOf(0)
+            )
+        )
+        // slot 0 が埋まり slot 1 が予約中のとき、slot 2 の空きへ入る
+        assertEquals(
+            2,
+            paneSlotForListPick(
+                slots = listOf("a", "", ""),
+                activeSlot = 0,
+                visibleCount = 3,
+                threadId = "existing-2",
+                reservedSlots = setOf(1)
+            )
+        )
+        // 空きが予約枠しか無いときは予約枠を奪わず非予約の既存枠(slot 0)を置換する
+        assertEquals(
+            0,
+            paneSlotForListPick(
+                slots = listOf("a", ""),
+                activeSlot = 1,
+                visibleCount = 2,
+                threadId = "existing-3",
+                reservedSlots = setOf(1)
+            )
+        )
+    }
 }

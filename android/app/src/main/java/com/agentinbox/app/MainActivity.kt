@@ -274,6 +274,7 @@ class MainActivity : ComponentActivity() {
                             onAssignPane = { slot, threadId -> viewModel.assignSplitPane(slot, threadId) },
                             onFocusPane = { slot -> viewModel.focusSplitPane(slot) },
                             onClearPane = { slot -> viewModel.clearSplitPane(slot) },
+                            onVisibleSplitPaneCountChange = { count -> viewModel.updateVisibleSplitPaneCount(count) },
                             onSendPaneReply = { threadId, text, clearDraft ->
                                 viewModel.sendPaneReply(threadId, text, clearDraft)
                             },
