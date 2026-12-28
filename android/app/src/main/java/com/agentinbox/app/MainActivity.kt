@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
     private val playUpdateState = mutableStateOf(
         PlayUpdateUiState(isSupported = !BuildConfig.ENABLE_SELF_UPDATE)
     )
+    private var isSettingsVisible: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity() {
             }
             val colors = if (useDarkTheme) darkColorScheme() else lightColorScheme()
             var showSettings by rememberSaveable { mutableStateOf(false) }
+            isSettingsVisible = showSettings
 
             MaterialTheme(colorScheme = colors) {
                 when {
@@ -396,4 +399,81 @@ class MainActivity : ComponentActivity() {
         viewModel.enqueueIncomingShare(incoming)
         intent?.action = null
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val state = viewModel.uiState.value
+        val isShortcutContextActive =
+            !state.isInitializing &&
+                state.auth != null &&
+                !isSettingsVisible &&
+                state.pendingShare == null
+        when (
+            resolveGlobalShortcutKeyAction(
+                keyCode = event.keyCode,
+                isCtrlPressed = event.isCtrlPressed,
+                isAltPressed = event.isAltPressed,
+                isMetaPressed = event.isMetaPressed,
+                isShiftPressed = event.isShiftPressed,
+                action = event.action,
+                repeatCount = event.repeatCount,
+                isShortcutContextActive = isShortcutContextActive
+            )
+        ) {
+            GlobalShortcutKeyAction.NEW_SESSION -> {
+                viewModel.openNewSession()
+                return true
+            }
+            GlobalShortcutKeyAction.CLOSE_ACTIVE -> {
+                when {
+                    state.selectedThreadId == NEW_SESSION_THREAD_ID -> {
+                        viewModel.cancelNewSession()
+                    }
+                    state.settings.splitGridEnabled -> {
+                        viewModel.clearSplitPane(state.activeSplitSlot)
+                    }
+                    state.selectedThreadId != null -> {
+                        viewModel.selectThread(null)
+                    }
+                }
+                return true
+            }
+            GlobalShortcutKeyAction.CONSUME_ONLY -> return true
+            GlobalShortcutKeyAction.NONE -> Unit
+        }
+        return super.dispatchKeyEvent(event)
+    }
+}
+
+internal enum class GlobalShortcutKeyAction {
+    NONE,
+    NEW_SESSION,
+    CLOSE_ACTIVE,
+    CONSUME_ONLY
+}
+
+internal fun resolveGlobalShortcutKeyAction(
+    keyCode: Int,
+    isCtrlPressed: Boolean,
+    isAltPressed: Boolean,
+    isMetaPressed: Boolean,
+    isShiftPressed: Boolean,
+    action: Int,
+    repeatCount: Int,
+    isShortcutContextActive: Boolean
+): GlobalShortcutKeyAction {
+    if (!isShortcutContextActive || !isCtrlPressed || isAltPressed || isMetaPressed || isShiftPressed) {
+        return GlobalShortcutKeyAction.NONE
+    }
+    val targetAction = when (keyCode) {
+        KeyEvent.KEYCODE_N -> GlobalShortcutKeyAction.NEW_SESSION
+        KeyEvent.KEYCODE_W -> GlobalShortcutKeyAction.CLOSE_ACTIVE
+        else -> return GlobalShortcutKeyAction.NONE
+    }
+    if (action == KeyEvent.ACTION_DOWN) {
+        return if (repeatCount == 0) targetAction else GlobalShortcutKeyAction.CONSUME_ONLY
+    }
+    if (action == KeyEvent.ACTION_UP) {
+        return GlobalShortcutKeyAction.CONSUME_ONLY
+    }
+    return GlobalShortcutKeyAction.NONE
 }

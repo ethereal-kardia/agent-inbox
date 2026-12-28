@@ -461,6 +461,7 @@ private fun SplitPaneCell(
                 contextUsage = state.paneContext[threadId],
                 auth = state.auth,
                 compact = true,
+                autoFocusInput = isActive,
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         }

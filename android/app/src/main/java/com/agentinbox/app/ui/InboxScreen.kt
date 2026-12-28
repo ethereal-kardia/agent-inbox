@@ -1399,6 +1399,7 @@ internal fun ThreadDetailPane(
     contextUsage: ContextUsageResponse? = null,
     auth: AuthConfig?,
     compact: Boolean = false,
+    autoFocusInput: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     if (isLoading) {
@@ -1957,6 +1958,7 @@ internal fun ThreadDetailPane(
             cancellingQueueItemId = cancellingQueueItemId,
             onCancelQueuedItem = onCancelQueueItem,
             contextUsage = contextUsage,
+            autoFocus = autoFocusInput,
             execPolicy = detail.execPolicy,
             // 楽観プレースホルダ（作成中）にはまだ PATCH できない
             onExecPolicyChange = if (detail.id.startsWith("pending-new-")) null else onExecPolicyChange,

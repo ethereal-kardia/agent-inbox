@@ -46,6 +46,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -396,9 +398,16 @@ internal fun ChatInputBar(
     queuedItems: List<ThreadQueueItem> = emptyList(),
     cancellingQueueItemId: String? = null,
     onCancelQueuedItem: (String) -> Unit = {},
-    contextUsage: ContextUsageResponse? = null
+    contextUsage: ContextUsageResponse? = null,
+    autoFocus: Boolean = true
 ) {
     val clipboardManager = LocalClipboardManager.current
+    val inputFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(threadId, autoFocus) {
+        if (autoFocus) {
+            runCatching { inputFocusRequester.requestFocus() }
+        }
+    }
     var editingShortcut by remember { mutableStateOf<ReplyShortcut?>(null) }
     var isAddingShortcut by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
@@ -595,6 +604,7 @@ internal fun ChatInputBar(
                 maxLines = 4,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusRequester(inputFocusRequester)
                     .onPreviewKeyEvent { keyEvent ->
                         when (
                             resolveCtrlEnterKeyAction(
