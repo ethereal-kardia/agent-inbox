@@ -597,8 +597,8 @@ internal fun ChatInputBar(
                     .fillMaxWidth()
                     .onPreviewKeyEvent { keyEvent ->
                         when (
-                            resolveCtrlSpaceKeyAction(
-                                isSpaceKey = keyEvent.key == Key.Spacebar,
+                            resolveCtrlEnterKeyAction(
+                                isEnterKey = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter,
                                 isCtrlPressed = keyEvent.isCtrlPressed,
                                 isAltPressed = keyEvent.isAltPressed,
                                 isMetaPressed = keyEvent.isMetaPressed,
@@ -609,12 +609,12 @@ internal fun ChatInputBar(
                                 canSubmit = canSubmitCurrentReply
                             )
                         ) {
-                            CtrlSpaceKeyAction.SUBMIT -> {
+                            CtrlEnterKeyAction.SUBMIT -> {
                                 submitCurrentReply()
                                 true
                             }
-                            CtrlSpaceKeyAction.CONSUME_ONLY -> true
-                            CtrlSpaceKeyAction.NONE -> false
+                            CtrlEnterKeyAction.CONSUME_ONLY -> true
+                            CtrlEnterKeyAction.NONE -> false
                         }
                     }
             )
@@ -792,14 +792,14 @@ private fun QueueStrip(
     }
 }
 
-internal enum class CtrlSpaceKeyAction {
+internal enum class CtrlEnterKeyAction {
     NONE,
     SUBMIT,
     CONSUME_ONLY
 }
 
-internal fun resolveCtrlSpaceKeyAction(
-    isSpaceKey: Boolean,
+internal fun resolveCtrlEnterKeyAction(
+    isEnterKey: Boolean,
     isCtrlPressed: Boolean,
     isAltPressed: Boolean,
     isMetaPressed: Boolean,
@@ -808,19 +808,20 @@ internal fun resolveCtrlSpaceKeyAction(
     isKeyUp: Boolean,
     repeatCount: Int,
     canSubmit: Boolean
-): CtrlSpaceKeyAction {
-    if (!isSpaceKey || !isCtrlPressed || isAltPressed || isMetaPressed || isShiftPressed) {
-        return CtrlSpaceKeyAction.NONE
+): CtrlEnterKeyAction {
+    // Ctrl+Enter のみを送信ショートカットとして扱い、Ctrl+Space 等の言語切替系は素通しする
+    if (!isEnterKey || !isCtrlPressed || isAltPressed || isMetaPressed || isShiftPressed) {
+        return CtrlEnterKeyAction.NONE
     }
     if (isKeyDown) {
         return if (repeatCount == 0 && canSubmit) {
-            CtrlSpaceKeyAction.SUBMIT
+            CtrlEnterKeyAction.SUBMIT
         } else {
-            CtrlSpaceKeyAction.CONSUME_ONLY
+            CtrlEnterKeyAction.CONSUME_ONLY
         }
     }
     if (isKeyUp) {
-        return CtrlSpaceKeyAction.CONSUME_ONLY
+        return CtrlEnterKeyAction.CONSUME_ONLY
     }
-    return CtrlSpaceKeyAction.NONE
+    return CtrlEnterKeyAction.NONE
 }

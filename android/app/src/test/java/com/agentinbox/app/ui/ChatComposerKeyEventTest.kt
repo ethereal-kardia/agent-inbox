@@ -6,9 +6,9 @@ import org.junit.Test
 class ChatComposerKeyEventTest {
 
     @Test
-    fun ctrlSpaceKeyDownSubmitsWhenCanSubmit() {
-        val action = resolveCtrlSpaceKeyAction(
-            isSpaceKey = true,
+    fun ctrlEnterKeyDownSubmitsWhenCanSubmit() {
+        val action = resolveCtrlEnterKeyAction(
+            isEnterKey = true,
             isCtrlPressed = true,
             isAltPressed = false,
             isMetaPressed = false,
@@ -18,13 +18,13 @@ class ChatComposerKeyEventTest {
             repeatCount = 0,
             canSubmit = true
         )
-        assertEquals(CtrlSpaceKeyAction.SUBMIT, action)
+        assertEquals(CtrlEnterKeyAction.SUBMIT, action)
     }
 
     @Test
-    fun ctrlSpaceKeyDownConsumesWithoutSubmittingWhenCannotSubmit() {
-        val action = resolveCtrlSpaceKeyAction(
-            isSpaceKey = true,
+    fun ctrlEnterKeyDownConsumesWithoutSubmittingWhenCannotSubmit() {
+        val action = resolveCtrlEnterKeyAction(
+            isEnterKey = true,
             isCtrlPressed = true,
             isAltPressed = false,
             isMetaPressed = false,
@@ -34,13 +34,13 @@ class ChatComposerKeyEventTest {
             repeatCount = 0,
             canSubmit = false
         )
-        assertEquals(CtrlSpaceKeyAction.CONSUME_ONLY, action)
+        assertEquals(CtrlEnterKeyAction.CONSUME_ONLY, action)
     }
 
     @Test
-    fun ctrlSpaceKeyRepeatConsumesWithoutDuplicateSubmit() {
-        val action = resolveCtrlSpaceKeyAction(
-            isSpaceKey = true,
+    fun ctrlEnterKeyRepeatConsumesWithoutDuplicateSubmit() {
+        val action = resolveCtrlEnterKeyAction(
+            isEnterKey = true,
             isCtrlPressed = true,
             isAltPressed = false,
             isMetaPressed = false,
@@ -50,13 +50,13 @@ class ChatComposerKeyEventTest {
             repeatCount = 1,
             canSubmit = true
         )
-        assertEquals(CtrlSpaceKeyAction.CONSUME_ONLY, action)
+        assertEquals(CtrlEnterKeyAction.CONSUME_ONLY, action)
     }
 
     @Test
-    fun ctrlSpaceKeyUpConsumesEvent() {
-        val action = resolveCtrlSpaceKeyAction(
-            isSpaceKey = true,
+    fun ctrlEnterKeyUpConsumesEvent() {
+        val action = resolveCtrlEnterKeyAction(
+            isEnterKey = true,
             isCtrlPressed = true,
             isAltPressed = false,
             isMetaPressed = false,
@@ -66,13 +66,13 @@ class ChatComposerKeyEventTest {
             repeatCount = 0,
             canSubmit = true
         )
-        assertEquals(CtrlSpaceKeyAction.CONSUME_ONLY, action)
+        assertEquals(CtrlEnterKeyAction.CONSUME_ONLY, action)
     }
 
     @Test
-    fun plainSpacePassesThrough() {
-        val action = resolveCtrlSpaceKeyAction(
-            isSpaceKey = true,
+    fun plainEnterPassesThroughForNewline() {
+        val action = resolveCtrlEnterKeyAction(
+            isEnterKey = true,
             isCtrlPressed = false,
             isAltPressed = false,
             isMetaPressed = false,
@@ -82,15 +82,15 @@ class ChatComposerKeyEventTest {
             repeatCount = 0,
             canSubmit = true
         )
-        assertEquals(CtrlSpaceKeyAction.NONE, action)
+        assertEquals(CtrlEnterKeyAction.NONE, action)
     }
 
     @Test
     fun extraModifierKeysPassThrough() {
         assertEquals(
-            CtrlSpaceKeyAction.NONE,
-            resolveCtrlSpaceKeyAction(
-                isSpaceKey = true,
+            CtrlEnterKeyAction.NONE,
+            resolveCtrlEnterKeyAction(
+                isEnterKey = true,
                 isCtrlPressed = true,
                 isAltPressed = true,
                 isMetaPressed = false,
@@ -102,9 +102,9 @@ class ChatComposerKeyEventTest {
             )
         )
         assertEquals(
-            CtrlSpaceKeyAction.NONE,
-            resolveCtrlSpaceKeyAction(
-                isSpaceKey = true,
+            CtrlEnterKeyAction.NONE,
+            resolveCtrlEnterKeyAction(
+                isEnterKey = true,
                 isCtrlPressed = true,
                 isAltPressed = false,
                 isMetaPressed = false,
@@ -116,9 +116,9 @@ class ChatComposerKeyEventTest {
             )
         )
         assertEquals(
-            CtrlSpaceKeyAction.NONE,
-            resolveCtrlSpaceKeyAction(
-                isSpaceKey = true,
+            CtrlEnterKeyAction.NONE,
+            resolveCtrlEnterKeyAction(
+                isEnterKey = true,
                 isCtrlPressed = true,
                 isAltPressed = false,
                 isMetaPressed = true,
@@ -132,9 +132,9 @@ class ChatComposerKeyEventTest {
     }
 
     @Test
-    fun nonSpaceKeyWithCtrlPassesThrough() {
-        val action = resolveCtrlSpaceKeyAction(
-            isSpaceKey = false,
+    fun nonEnterKeyWithCtrlPassesThroughIncludingCtrlSpace() {
+        val action = resolveCtrlEnterKeyAction(
+            isEnterKey = false,
             isCtrlPressed = true,
             isAltPressed = false,
             isMetaPressed = false,
@@ -144,6 +144,6 @@ class ChatComposerKeyEventTest {
             repeatCount = 0,
             canSubmit = true
         )
-        assertEquals(CtrlSpaceKeyAction.NONE, action)
+        assertEquals(CtrlEnterKeyAction.NONE, action)
     }
 }
