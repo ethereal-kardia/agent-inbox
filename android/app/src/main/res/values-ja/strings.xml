@@ -359,4 +359,8 @@
     <string name="run_log_empty">まだ出力がありません</string>
     <string name="run_exit_code">終了コード: %1$d</string>
     <string name="close">閉じる</string>
+    <string name="open_filters">フィルタ</string>
+    <string name="filter_sheet_title">フィルタ・並び替え</string>
+    <string name="filter_section_status">ステータス</string>
+    <string name="filter_section_bulk_actions">一括操作</string>
 </resources>

@@ -835,218 +835,89 @@ private fun ThreadListPane(
     }
     val trayDensity = LocalDensity.current
 
-    Column(modifier = modifier) {
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = onSearchChange,
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.isSearching) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                } else if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(Icons.Default.Close, contentDescription = null)
-                    }
+    var showFilterSheet by rememberSaveable { mutableStateOf(false) }
+    var isSearchFocused by remember { mutableStateOf(false) }
+    val sheetFilterCount = remember(
+        state.filter,
+        state.selectedLabel,
+        state.selectedWorkspace,
+        state.selectedAgent,
+        state.sortOrder
+    ) {
+        countSheetActiveFilters(
+            filter = state.filter,
+            selectedLabel = state.selectedLabel,
+            selectedWorkspace = state.selectedWorkspace,
+            selectedAgent = state.selectedAgent,
+            sortOrder = state.sortOrder
+        )
+    }
+
+    val unreadIds = remember(visibleThreads) { visibleThreads.filter { it.unread }.map { it.id } }
+    val archivableIds = remember(visibleThreads) { visibleThreads.filter { !it.archived }.map { it.id } }
+    var showBulkArchiveDialog by remember { mutableStateOf(false) }
+
+    if (showBulkArchiveDialog && archivableIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkArchiveDialog = false },
+            title = { Text(stringResource(R.string.bulk_archive_confirm_title, archivableIds.size)) },
+            text = { Text(stringResource(R.string.bulk_archive_confirm_message, archivableIds.size)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBulkArchiveDialog = false
+                    onBulkArchive(archivableIds)
+                }) {
+                    Text(stringResource(R.string.archive))
                 }
             },
-            placeholder = { Text(stringResource(R.string.search_hint)) },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+            dismissButton = {
+                TextButton(onClick = { showBulkArchiveDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
+    }
 
-        if (state.searchQuery.isBlank() && state.searchHistory.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Default.History,
-                    contentDescription = stringResource(R.string.recent_searches),
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                state.searchHistory.forEach { term ->
-                    AssistChip(
-                        onClick = { onSearchChange(term) },
-                        label = {
-                            Text(
-                                text = term,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        trailingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.remove_search_history_item),
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clickable { onRemoveSearchHistory(term) }
-                            )
-                        }
-                    )
-                }
-                TextButton(onClick = onClearSearchHistory) {
-                    Text(
-                        text = stringResource(R.string.clear_search_history),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val stats = state.threadStats
-            FilterChip(
-                selected = state.filter == InboxFilter.ALL,
-                onClick = { onFilterChange(InboxFilter.ALL) },
-                label = { Text(formatFilterChipLabel(stringResource(R.string.filter_all), stats?.active)) }
-            )
-            FilterChip(
-                selected = state.filter == InboxFilter.UNREAD,
-                onClick = { onFilterChange(InboxFilter.UNREAD) },
-                label = { Text(formatFilterChipLabel(stringResource(R.string.filter_unread), stats?.unread)) }
-            )
-            FilterChip(
-                selected = state.filter == InboxFilter.STARRED,
-                onClick = { onFilterChange(InboxFilter.STARRED) },
-                label = { Text(formatFilterChipLabel(stringResource(R.string.filter_starred), stats?.starred)) }
-            )
-            FilterChip(
-                selected = state.filter == InboxFilter.ARCHIVED,
-                onClick = { onFilterChange(InboxFilter.ARCHIVED) },
-                label = { Text(formatFilterChipLabel(stringResource(R.string.filter_archived), stats?.archived)) }
-            )
-            FilterChip(
-                selected = state.filter == InboxFilter.PINNED,
-                onClick = { onFilterChange(InboxFilter.PINNED) },
-                label = { Text(formatFilterChipLabel(stringResource(R.string.filter_pinned), stats?.pinned)) }
-            )
-            FilterChip(
-                selected = state.filter == InboxFilter.RUNNING,
-                onClick = { onFilterChange(InboxFilter.RUNNING) },
-                label = { Text(formatFilterChipLabel(stringResource(R.string.filter_running), stats?.running)) }
-            )
-            FilterChip(
-                selected = state.filter == InboxFilter.SNOOZED,
-                onClick = { onFilterChange(InboxFilter.SNOOZED) },
-                label = { Text(formatFilterChipLabel(stringResource(R.string.filter_snoozed), stats?.snoozed)) }
-            )
-            val sortLabelRes = when (state.sortOrder) {
-                ThreadSortOrder.RECENT -> R.string.sort_recent
-                ThreadSortOrder.UNREAD_FIRST -> R.string.sort_unread_first
-                ThreadSortOrder.MOST_MESSAGES -> R.string.sort_most_messages
-            }
-            AssistChip(
-                onClick = { onSortOrderChange(nextSortOrder(state.sortOrder)) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Sort,
-                        contentDescription = stringResource(R.string.sort_threads),
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = { Text(stringResource(sortLabelRes)) }
-            )
-        }
-
-        AgentFilterRow(
+    if (showFilterSheet) {
+        ThreadListFilterSheet(
+            filter = state.filter,
+            stats = state.threadStats,
+            sortOrder = state.sortOrder,
             agents = agentStats,
             selectedAgent = state.selectedAgent,
-            onSelectAgent = onSelectAgent
-        )
-
-        LabelFilterRow(
             labels = state.availableLabels,
             selectedLabel = state.selectedLabel,
-            onSelectLabel = onSelectLabel
-        )
-
-        WorkspaceFilterRow(
             workspaces = workspaceStats,
             selectedWorkspace = state.selectedWorkspace,
-            onSelectWorkspace = onSelectWorkspace
+            unreadCount = unreadIds.size,
+            archivableCount = archivableIds.size,
+            isBulkUpdating = state.isBulkUpdating,
+            activeFilterCount = activeFilterCount,
+            onFilterChange = onFilterChange,
+            onSortOrderChange = onSortOrderChange,
+            onSelectAgent = onSelectAgent,
+            onSelectLabel = onSelectLabel,
+            onSelectWorkspace = onSelectWorkspace,
+            onBulkMarkRead = { onBulkMarkRead(unreadIds) },
+            onRequestBulkArchive = { showBulkArchiveDialog = true },
+            onClearAllFilters = onClearAllFilters,
+            onDismiss = { showFilterSheet = false }
         )
+    }
 
-        // Add bulk action chips
-        val unreadIds = remember(visibleThreads) { visibleThreads.filter { it.unread }.map { it.id } }
-        val archivableIds = remember(visibleThreads) { visibleThreads.filter { !it.archived }.map { it.id } }
-        var showBulkArchiveDialog by remember { mutableStateOf(false) }
-
-        if (showBulkArchiveDialog && archivableIds.isNotEmpty()) {
-            AlertDialog(
-                onDismissRequest = { showBulkArchiveDialog = false },
-                title = { Text(stringResource(R.string.bulk_archive_confirm_title, archivableIds.size)) },
-                text = { Text(stringResource(R.string.bulk_archive_confirm_message, archivableIds.size)) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showBulkArchiveDialog = false
-                        onBulkArchive(archivableIds)
-                    }) {
-                        Text(stringResource(R.string.archive))
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showBulkArchiveDialog = false }) {
-                        Text(stringResource(R.string.cancel))
-                    }
-                }
-            )
-        }
-
-        if (unreadIds.isNotEmpty() || (state.filter != InboxFilter.ARCHIVED && archivableIds.isNotEmpty())) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (unreadIds.isNotEmpty()) {
-                    AssistChip(
-                        onClick = { onBulkMarkRead(unreadIds) },
-                        enabled = !state.isBulkUpdating,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.MarkEmailRead,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.bulk_mark_read, unreadIds.size)) }
-                    )
-                }
-                if (state.filter != InboxFilter.ARCHIVED && archivableIds.isNotEmpty()) {
-                    AssistChip(
-                        onClick = { showBulkArchiveDialog = true },
-                        enabled = !state.isBulkUpdating,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Archive,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.bulk_archive, archivableIds.size)) }
-                    )
-                }
-            }
-        }
+    Column(modifier = modifier) {
+        ThreadListSearchAndFilterBar(
+            searchQuery = state.searchQuery,
+            isSearching = state.isSearching,
+            searchHistory = state.searchHistory,
+            isSearchFocused = isSearchFocused,
+            sheetFilterCount = sheetFilterCount,
+            onSearchChange = onSearchChange,
+            onSearchFocusChange = { isSearchFocused = it },
+            onRemoveSearchHistory = onRemoveSearchHistory,
+            onClearSearchHistory = onClearSearchHistory,
+            onOpenFilters = { showFilterSheet = true }
+        )
 
         HorizontalDivider()
 

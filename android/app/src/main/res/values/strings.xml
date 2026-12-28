@@ -383,4 +383,8 @@
     <string name="run_log_empty">No output yet</string>
     <string name="run_exit_code">Exit code: %1$d</string>
     <string name="close">Close</string>
+    <string name="open_filters">Filters</string>
+    <string name="filter_sheet_title">Filters &amp; Sort</string>
+    <string name="filter_section_status">Status</string>
+    <string name="filter_section_bulk_actions">Bulk actions</string>
 </resources>
