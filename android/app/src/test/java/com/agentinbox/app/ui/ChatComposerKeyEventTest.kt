@@ -1,6 +1,8 @@
 package com.agentinbox.app.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatComposerKeyEventTest {
@@ -145,5 +147,65 @@ class ChatComposerKeyEventTest {
             canSubmit = true
         )
         assertEquals(CtrlEnterKeyAction.NONE, action)
+    }
+
+    @Test
+    fun syncExternalReplyTextSkipsWhenUnchanged() {
+        assertFalse(
+            shouldSyncExternalReplyText(
+                currentText = "hello",
+                externalText = "hello",
+                lastEmittedText = "hello",
+                hasComposition = false
+            )
+        )
+    }
+
+    @Test
+    fun syncExternalReplyTextAlwaysAppliesEmptyClearEvenDuringComposition() {
+        assertTrue(
+            shouldSyncExternalReplyText(
+                currentText = "にほんご",
+                externalText = "",
+                lastEmittedText = "にほんご",
+                hasComposition = true
+            )
+        )
+    }
+
+    @Test
+    fun syncExternalReplyTextSkipsDelayedEchoDuringComposition() {
+        assertFalse(
+            shouldSyncExternalReplyText(
+                currentText = "あい",
+                externalText = "あ",
+                lastEmittedText = "あい",
+                hasComposition = true
+            )
+        )
+    }
+
+    @Test
+    fun syncExternalReplyTextSkipsStaleEmittedEcho() {
+        assertFalse(
+            shouldSyncExternalReplyText(
+                currentText = "abc",
+                externalText = "ab",
+                lastEmittedText = "ab",
+                hasComposition = false
+            )
+        )
+    }
+
+    @Test
+    fun syncExternalReplyTextAppliesExternalUpdateWhenNotComposing() {
+        assertTrue(
+            shouldSyncExternalReplyText(
+                currentText = "",
+                externalText = "shared text",
+                lastEmittedText = "",
+                hasComposition = false
+            )
+        )
     }
 }

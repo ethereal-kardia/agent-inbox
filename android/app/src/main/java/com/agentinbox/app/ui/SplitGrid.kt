@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -305,7 +306,9 @@ private fun SplitPaneCell(
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
-                            if (ev.type == PointerEventType.Press) onFocusPane(slot)
+                            if (ev.type == PointerEventType.Press && !ev.buttons.isTertiaryPressed) {
+                                onFocusPane(slot)
+                            }
                         }
                     }
                 }
@@ -322,7 +325,19 @@ private fun SplitPaneCell(
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHigh
             },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(slot) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.type == PointerEventType.Press && ev.buttons.isTertiaryPressed) {
+                                ev.changes.forEach { it.consume() }
+                                onClearPane(slot)
+                            }
+                        }
+                    }
+                }
         ) {
             Row(
                 modifier = Modifier

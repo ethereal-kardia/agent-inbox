@@ -423,12 +423,21 @@ internal fun ChatInputBar(
             )
         )
     }
+    var lastEmittedText by remember(threadId) { mutableStateOf(replyText) }
     LaunchedEffect(threadId, replyText) {
-        if (replyFieldValue.text != replyText) {
+        if (
+            shouldSyncExternalReplyText(
+                currentText = replyFieldValue.text,
+                externalText = replyText,
+                lastEmittedText = lastEmittedText,
+                hasComposition = replyFieldValue.composition != null
+            )
+        ) {
             replyFieldValue = TextFieldValue(
                 text = replyText,
                 selection = TextRange(replyText.length)
             )
+            lastEmittedText = replyText
         }
     }
 
@@ -442,6 +451,7 @@ internal fun ChatInputBar(
             text = nextText,
             selection = TextRange(nextCursor)
         )
+        lastEmittedText = nextText
         onReplyTextChange(nextText)
     }
 
@@ -595,7 +605,8 @@ internal fun ChatInputBar(
                 value = replyFieldValue,
                 onValueChange = { next ->
                     replyFieldValue = next
-                    if (next.text != replyText) {
+                    if (next.text != lastEmittedText) {
+                        lastEmittedText = next.text
                         onReplyTextChange(next.text)
                     }
                 },
@@ -834,4 +845,22 @@ internal fun resolveCtrlEnterKeyAction(
         return CtrlEnterKeyAction.CONSUME_ONLY
     }
     return CtrlEnterKeyAction.NONE
+}
+
+/**
+ * 外部（ViewModel）から流れてきた replyText で入力欄を上書き同期すべきか判定する。
+ * 高速タイピング時の遅延エコーバックや IME 変換中（composition != null）に上書きすると
+ * composition が消えて強制確定してしまうため、送信後の空文字クリアまたは非変換時の外部変更のみ同期する。
+ */
+internal fun shouldSyncExternalReplyText(
+    currentText: String,
+    externalText: String,
+    lastEmittedText: String,
+    hasComposition: Boolean
+): Boolean {
+    if (externalText == currentText) return false
+    if (externalText.isEmpty()) return true
+    if (externalText == lastEmittedText) return false
+    if (hasComposition) return false
+    return true
 }

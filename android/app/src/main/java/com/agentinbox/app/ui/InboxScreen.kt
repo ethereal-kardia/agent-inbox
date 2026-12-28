@@ -142,7 +142,11 @@ import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -421,6 +425,7 @@ fun InboxScreen(
                                 modifier = Modifier
                                     .padding(start = 8.dp, end = 4.dp)
                                     .size(width = 56.dp, height = 48.dp)
+                                    .focusProperties { canFocus = false }
                             ) {
                                 Icon(
                                     imageVector = if (showSidebar) Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
@@ -429,16 +434,25 @@ fun InboxScreen(
                                 )
                             }
                         } else if (state.selectedThreadId != null) {
-                            IconButton(onClick = handleBack) {
+                            IconButton(
+                                onClick = handleBack,
+                                modifier = Modifier.focusProperties { canFocus = false }
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                             }
                         }
                     },
                     actions = {
-                        IconButton(onClick = onRefresh) {
+                        IconButton(
+                            onClick = onRefresh,
+                            modifier = Modifier.focusProperties { canFocus = false }
+                        ) {
                             Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh))
                         }
-                        IconButton(onClick = onOpenSettings) {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.focusProperties { canFocus = false }
+                        ) {
                             Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title))
                         }
                     }
@@ -1568,7 +1582,22 @@ internal fun ThreadDetailPane(
 
     Column(modifier = modifier) {
         if (!compact) {
-        Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(detail.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.type == PointerEventType.Press && ev.buttons.isTertiaryPressed) {
+                                ev.changes.forEach { it.consume() }
+                                onCloseThread()
+                            }
+                        }
+                    }
+                }
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
