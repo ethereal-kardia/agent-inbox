@@ -461,7 +461,9 @@ internal fun resolveGlobalShortcutKeyAction(
     repeatCount: Int,
     isShortcutContextActive: Boolean
 ): GlobalShortcutKeyAction {
-    if (!isShortcutContextActive || !isCtrlPressed || isAltPressed || isMetaPressed || isShiftPressed) {
+    // IME が Ctrl+N / Ctrl+W を横取りする環境向けに Alt+N / Alt+W も併用可能にする
+    val hasSingleSupportedModifier = (isCtrlPressed xor isAltPressed) && !isMetaPressed && !isShiftPressed
+    if (!isShortcutContextActive || !hasSingleSupportedModifier) {
         return GlobalShortcutKeyAction.NONE
     }
     val targetAction = when (keyCode) {

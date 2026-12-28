@@ -208,4 +208,66 @@ class ChatComposerKeyEventTest {
             )
         )
     }
+
+    @Test
+    fun escapeKeyDownClearsFocus() {
+        val action = resolveEscapeClearFocusAction(
+            isEscapeKey = true,
+            isCtrlPressed = false,
+            isAltPressed = false,
+            isMetaPressed = false,
+            isShiftPressed = false,
+            isKeyDown = true,
+            isKeyUp = false,
+            repeatCount = 0
+        )
+        assertEquals(EscapeClearFocusAction.CLEAR_FOCUS, action)
+    }
+
+    @Test
+    fun escapeKeyRepeatAndUpConsumeOnly() {
+        assertEquals(
+            EscapeClearFocusAction.CONSUME_ONLY,
+            resolveEscapeClearFocusAction(
+                isEscapeKey = true,
+                isCtrlPressed = false,
+                isAltPressed = false,
+                isMetaPressed = false,
+                isShiftPressed = false,
+                isKeyDown = true,
+                isKeyUp = false,
+                repeatCount = 1
+            )
+        )
+        assertEquals(
+            EscapeClearFocusAction.CONSUME_ONLY,
+            resolveEscapeClearFocusAction(
+                isEscapeKey = true,
+                isCtrlPressed = false,
+                isAltPressed = false,
+                isMetaPressed = false,
+                isShiftPressed = false,
+                isKeyDown = false,
+                isKeyUp = true,
+                repeatCount = 0
+            )
+        )
+    }
+
+    @Test
+    fun escapeWithModifierPassesThrough() {
+        assertEquals(
+            EscapeClearFocusAction.NONE,
+            resolveEscapeClearFocusAction(
+                isEscapeKey = true,
+                isCtrlPressed = true,
+                isAltPressed = false,
+                isMetaPressed = false,
+                isShiftPressed = false,
+                isKeyDown = true,
+                isKeyUp = false,
+                repeatCount = 0
+            )
+        )
+    }
 }

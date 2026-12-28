@@ -58,6 +58,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -402,6 +403,7 @@ internal fun ChatInputBar(
     autoFocus: Boolean = true
 ) {
     val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
     val inputFocusRequester = remember { FocusRequester() }
     LaunchedEffect(threadId, autoFocus) {
         if (autoFocus) {
@@ -617,6 +619,25 @@ internal fun ChatInputBar(
                     .fillMaxWidth()
                     .focusRequester(inputFocusRequester)
                     .onPreviewKeyEvent { keyEvent ->
+                        when (
+                            resolveEscapeClearFocusAction(
+                                isEscapeKey = keyEvent.key == Key.Escape,
+                                isCtrlPressed = keyEvent.isCtrlPressed,
+                                isAltPressed = keyEvent.isAltPressed,
+                                isMetaPressed = keyEvent.isMetaPressed,
+                                isShiftPressed = keyEvent.isShiftPressed,
+                                isKeyDown = keyEvent.type == KeyEventType.KeyDown,
+                                isKeyUp = keyEvent.type == KeyEventType.KeyUp,
+                                repeatCount = keyEvent.nativeKeyEvent.repeatCount
+                            )
+                        ) {
+                            EscapeClearFocusAction.CLEAR_FOCUS -> {
+                                focusManager.clearFocus()
+                                return@onPreviewKeyEvent true
+                            }
+                            EscapeClearFocusAction.CONSUME_ONLY -> return@onPreviewKeyEvent true
+                            EscapeClearFocusAction.NONE -> Unit
+                        }
                         when (
                             resolveCtrlEnterKeyAction(
                                 isEnterKey = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter,
@@ -863,4 +884,40 @@ internal fun shouldSyncExternalReplyText(
     if (externalText == lastEmittedText) return false
     if (hasComposition) return false
     return true
+}
+
+internal enum class EscapeClearFocusAction {
+    NONE,
+    CLEAR_FOCUS,
+    CONSUME_ONLY
+}
+
+/**
+ * 物理キーボードの Esc 単押しで入力欄のフォーカスを外すための判定。
+ * 他の修飾キー併用時は素通しし、リピート・KeyUp は消費のみ行う。
+ */
+internal fun resolveEscapeClearFocusAction(
+    isEscapeKey: Boolean,
+    isCtrlPressed: Boolean,
+    isAltPressed: Boolean,
+    isMetaPressed: Boolean,
+    isShiftPressed: Boolean,
+    isKeyDown: Boolean,
+    isKeyUp: Boolean,
+    repeatCount: Int
+): EscapeClearFocusAction {
+    if (!isEscapeKey || isCtrlPressed || isAltPressed || isMetaPressed || isShiftPressed) {
+        return EscapeClearFocusAction.NONE
+    }
+    if (isKeyDown) {
+        return if (repeatCount == 0) {
+            EscapeClearFocusAction.CLEAR_FOCUS
+        } else {
+            EscapeClearFocusAction.CONSUME_ONLY
+        }
+    }
+    if (isKeyUp) {
+        return EscapeClearFocusAction.CONSUME_ONLY
+    }
+    return EscapeClearFocusAction.NONE
 }

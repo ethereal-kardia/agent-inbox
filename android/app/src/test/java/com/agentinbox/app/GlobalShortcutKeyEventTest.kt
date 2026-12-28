@@ -146,4 +146,51 @@ class GlobalShortcutKeyEventTest {
             )
         )
     }
+
+    @Test
+    fun altNAndAltWTriggerShortcuts() {
+        assertEquals(
+            GlobalShortcutKeyAction.NEW_SESSION,
+            resolveGlobalShortcutKeyAction(
+                keyCode = KeyEvent.KEYCODE_N,
+                isCtrlPressed = false,
+                isAltPressed = true,
+                isMetaPressed = false,
+                isShiftPressed = false,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                isShortcutContextActive = true
+            )
+        )
+        assertEquals(
+            GlobalShortcutKeyAction.CLOSE_ACTIVE,
+            resolveGlobalShortcutKeyAction(
+                keyCode = KeyEvent.KEYCODE_W,
+                isCtrlPressed = false,
+                isAltPressed = true,
+                isMetaPressed = false,
+                isShiftPressed = false,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                isShortcutContextActive = true
+            )
+        )
+    }
+
+    @Test
+    fun ctrlAndAltCombinedPassesThrough() {
+        assertEquals(
+            GlobalShortcutKeyAction.NONE,
+            resolveGlobalShortcutKeyAction(
+                keyCode = KeyEvent.KEYCODE_W,
+                isCtrlPressed = true,
+                isAltPressed = true,
+                isMetaPressed = false,
+                isShiftPressed = false,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                isShortcutContextActive = true
+            )
+        )
+    }
 }
