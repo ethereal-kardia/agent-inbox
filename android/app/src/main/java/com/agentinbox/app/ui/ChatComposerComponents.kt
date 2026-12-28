@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -496,7 +495,7 @@ internal fun ChatInputBar(
 
     Surface(
         tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth().imePadding()
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -504,6 +503,15 @@ internal fun ChatInputBar(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            // 狭い画面・IME表示中・複数行入力でも最下段の送信ボタン行を常に確保するため、
+            // 上部要素＋入力欄を weight(1f, fill = false) + verticalScroll で収める。
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
             // コンテキスト使用量ピル（取得できている時だけ出す）。タップで内訳シート。
             if (contextUsage != null) {
                 ContextUsagePill(
@@ -610,6 +618,7 @@ internal fun ChatInputBar(
                         }
                     }
             )
+            }
 
             // Row 3 (Bottom): Image, File, Paste, Add, Clear + Send/Stop button (no horizontal scroll)
             Row(
