@@ -403,60 +403,48 @@ fun InboxScreen(
                 }
             },
             topBar = {
-                TopAppBar(
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Image(
-                                painter = painterResource(R.drawable.ic_widget_ai),
-                                contentDescription = null,
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = stringResource(R.string.inbox_title),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        if (isTwoPane) {
-                            FilledTonalIconButton(
-                                onClick = { showSidebar = !showSidebar },
-                                modifier = Modifier
-                                    .padding(start = 8.dp, end = 4.dp)
-                                    .size(width = 56.dp, height = 48.dp)
-                                    .focusProperties { canFocus = false }
-                            ) {
-                                Icon(
-                                    imageVector = if (showSidebar) Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
-                                    contentDescription = stringResource(R.string.toggle_sidebar),
-                                    modifier = Modifier.size(28.dp)
+                if (!isTwoPane) {
+                    TopAppBar(
+                        title = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_widget_ai),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = stringResource(R.string.inbox_title),
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
-                        } else if (state.selectedThreadId != null) {
+                        },
+                        navigationIcon = {
+                            if (state.selectedThreadId != null) {
+                                IconButton(
+                                    onClick = handleBack,
+                                    modifier = Modifier.focusProperties { canFocus = false }
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                                }
+                            }
+                        },
+                        actions = {
                             IconButton(
-                                onClick = handleBack,
+                                onClick = onRefresh,
                                 modifier = Modifier.focusProperties { canFocus = false }
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                                Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh))
+                            }
+                            IconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.focusProperties { canFocus = false }
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title))
                             }
                         }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = onRefresh,
-                            modifier = Modifier.focusProperties { canFocus = false }
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh))
-                        }
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.focusProperties { canFocus = false }
-                        ) {
-                            Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title))
-                        }
-                    }
-                )
+                    )
+                }
             }
         ) { padding ->
             Column(
@@ -529,114 +517,135 @@ fun InboxScreen(
                                     onListScroll = onListScroll,
                                     inboxListFontScale = state.settings.inboxListFontScale,
                                     onInboxListFontScaleChange = onInboxListFontScaleChange,
+                                    onToggleSidebar = { showSidebar = !showSidebar },
+                                    onOpenSettings = onOpenSettings,
                                     modifier = Modifier.width(360.dp).fillMaxHeight()
                                 )
                                 VerticalDivider()
                             }
                         }
-                        if (isNewSession) {
-                            NewSessionPane(
-                                state = state,
-                                replyText = state.drafts[NEW_SESSION_THREAD_ID].orEmpty(),
-                                onReplyTextChange = { text -> onDraftChange(NEW_SESSION_THREAD_ID, text) },
-                                onLoadModels = onLoadModels,
-                                onCreateSession = onCreateSession,
-                                onUpdateShortcuts = onUpdateShortcuts,
-                                onSelectPreviousSession = onSelectPreviousSession,
-                                onSelectNextSession = onSelectNextSession,
-                                onUploadAttachment = onUploadAttachment,
-                                onRemoveAttachment = onRemoveAttachment,
-                                onBrowseWorkspaces = onBrowseWorkspaces,
-                                onUpsertWorkspace = onUpsertWorkspace,
-                                onToggleWorkspacePin = onToggleWorkspacePin,
-                                onRemoveWorkspace = onRemoveWorkspace,
-                                modifier = Modifier.weight(1f).fillMaxHeight()
-                            )
-                        } else if (splitGridEnabled) {
-                            SplitGridArea(
-                                state = state,
-                                grid = effectiveGrid,
-                                onFocusPane = onFocusPane,
-                                onClearPane = onClearPane,
-                                onDraftChange = onDraftChange,
-                                onSendPaneReply = onSendPaneReply,
-                                onCancelPaneRun = onCancelPaneRun,
-                                onRewindPaneMessage = onRewindPaneMessage,
-                                onReloadPane = onReloadPane,
-                                onLoadOlderPaneMessages = onLoadOlderPaneMessages,
-                                onUploadPaneAttachment = onUploadPaneAttachment,
-                                onRemovePaneAttachment = onRemovePaneAttachment,
-                                onCancelPaneQueueItem = onCancelPaneQueueItem,
-                                onCyclePaneThread = onCyclePaneThread,
-                                onToggleStar = onToggleStar,
-                                onToggleUnread = onToggleUnread,
-                                onToggleArchive = handleToggleArchive,
-                                onTogglePin = onTogglePin,
-                                onRenameThread = onRenameThread,
-                                onUpdateThreadNote = onUpdateThreadNote,
-                                onUpdateThreadSnooze = onUpdateThreadSnooze,
-                                onUpdateExecPolicy = onUpdateExecPolicy,
-                                onUpdateThreadLabels = onUpdateThreadLabels,
-                                onExportThread = onExportThread,
-                                onUpdateShortcuts = onUpdateShortcuts,
-                                onOpenNewSession = onOpenNewSession,
-                                onNewSessionInPane = onOpenNewSessionInPane,
-                                onConversationFontScaleChange = onConversationFontScaleChange,
-                                modifier = Modifier.weight(1f).fillMaxHeight()
-                            )
-                        } else {
-                            ThreadDetailPane(
-                                detail = state.selectedDetail,
-                                initialSearchQuery = state.searchQuery,
-                                replyText = state.selectedDetail?.id?.let { state.drafts[it] }.orEmpty(),
-                                onReplyTextChange = { text -> state.selectedDetail?.id?.let { id -> onDraftChange(id, text) } },
-                                isLoading = state.isLoadingDetail,
-                                isSendingReply = state.isSendingReply,
-                                isCancelling = state.isCancelling,
-                                isRewinding = state.isRewinding,
-                                runStatus = state.runStatus,
-                                isExportingThread = state.isExportingThread,
-                                onToggleStar = onToggleStar,
-                                onToggleUnread = onToggleUnread,
-                                onToggleArchive = handleToggleArchive,
-                                onTogglePin = onTogglePin,
-                                onCloseThread = { onSelectThread(null) },
-                                onRenameThread = onRenameThread,
-                                onUpdateThreadNote = onUpdateThreadNote,
-                                onUpdateThreadSnooze = onUpdateThreadSnooze,
-                                onExecPolicyChange = { policy ->
-                                    state.selectedDetail?.id?.let { onUpdateExecPolicy(it, policy) }
-                                },
-                                availableLabels = state.availableLabels,
-                                onUpdateThreadLabels = onUpdateThreadLabels,
-                                onExportThread = onExportThread,
-                                onSendReply = onSendReply,
-                                onCancelRun = onCancelRun,
-                                queueItems = state.queue?.items.orEmpty(),
-                                cancellingQueueItemId = state.cancellingQueueItemId,
-                                onCancelQueueItem = onCancelQueueItem,
-                                contextUsage = state.contextUsage,
-                                onRewindMessage = onRewindMessage,
-                                onReload = onReloadThread,
-                                hasOlderMessages = state.hasOlderMessages,
-                                isLoadingOlderMessages = state.isLoadingOlderMessages,
-                                totalMessageCount = state.totalMessageCount,
-                                onLoadOlderMessages = onLoadOlderMessages,
-                                onNewSession = onOpenNewSession,
-                                shortcuts = state.settings.shortcuts,
-                                shortcutsPerRow = state.settings.shortcutsPerRow,
-                                conversationFontScale = state.settings.conversationFontScale,
-                                onConversationFontScaleChange = onConversationFontScaleChange,
-                                pendingAttachments = state.pendingAttachmentsFor(state.selectedDetail?.id),
-                                isUploadingAttachment = state.isUploadingAttachment,
-                                onUpdateShortcuts = onUpdateShortcuts,
-                                onSelectPreviousSession = onSelectPreviousSession,
-                                onSelectNextSession = onSelectNextSession,
-                                onUploadAttachment = onUploadAttachment,
-                                onRemoveAttachment = onRemoveAttachment,
-                                auth = state.auth,
-                                modifier = Modifier.weight(1f).fillMaxHeight()
-                            )
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            if (isNewSession) {
+                                NewSessionPane(
+                                    state = state,
+                                    replyText = state.drafts[NEW_SESSION_THREAD_ID].orEmpty(),
+                                    onReplyTextChange = { text -> onDraftChange(NEW_SESSION_THREAD_ID, text) },
+                                    onLoadModels = onLoadModels,
+                                    onCreateSession = onCreateSession,
+                                    onUpdateShortcuts = onUpdateShortcuts,
+                                    onSelectPreviousSession = onSelectPreviousSession,
+                                    onSelectNextSession = onSelectNextSession,
+                                    onUploadAttachment = onUploadAttachment,
+                                    onRemoveAttachment = onRemoveAttachment,
+                                    onBrowseWorkspaces = onBrowseWorkspaces,
+                                    onUpsertWorkspace = onUpsertWorkspace,
+                                    onToggleWorkspacePin = onToggleWorkspacePin,
+                                    onRemoveWorkspace = onRemoveWorkspace,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (splitGridEnabled) {
+                                SplitGridArea(
+                                    state = state,
+                                    grid = effectiveGrid,
+                                    onFocusPane = onFocusPane,
+                                    onClearPane = onClearPane,
+                                    onDraftChange = onDraftChange,
+                                    onSendPaneReply = onSendPaneReply,
+                                    onCancelPaneRun = onCancelPaneRun,
+                                    onRewindPaneMessage = onRewindPaneMessage,
+                                    onReloadPane = onReloadPane,
+                                    onLoadOlderPaneMessages = onLoadOlderPaneMessages,
+                                    onUploadPaneAttachment = onUploadPaneAttachment,
+                                    onRemovePaneAttachment = onRemovePaneAttachment,
+                                    onCancelPaneQueueItem = onCancelPaneQueueItem,
+                                    onCyclePaneThread = onCyclePaneThread,
+                                    onToggleStar = onToggleStar,
+                                    onToggleUnread = onToggleUnread,
+                                    onToggleArchive = handleToggleArchive,
+                                    onTogglePin = onTogglePin,
+                                    onRenameThread = onRenameThread,
+                                    onUpdateThreadNote = onUpdateThreadNote,
+                                    onUpdateThreadSnooze = onUpdateThreadSnooze,
+                                    onUpdateExecPolicy = onUpdateExecPolicy,
+                                    onUpdateThreadLabels = onUpdateThreadLabels,
+                                    onExportThread = onExportThread,
+                                    onUpdateShortcuts = onUpdateShortcuts,
+                                    onOpenNewSession = onOpenNewSession,
+                                    onNewSessionInPane = onOpenNewSessionInPane,
+                                    onConversationFontScaleChange = onConversationFontScaleChange,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                ThreadDetailPane(
+                                    detail = state.selectedDetail,
+                                    initialSearchQuery = state.searchQuery,
+                                    replyText = state.selectedDetail?.id?.let { state.drafts[it] }.orEmpty(),
+                                    onReplyTextChange = { text -> state.selectedDetail?.id?.let { id -> onDraftChange(id, text) } },
+                                    isLoading = state.isLoadingDetail,
+                                    isSendingReply = state.isSendingReply,
+                                    isCancelling = state.isCancelling,
+                                    isRewinding = state.isRewinding,
+                                    runStatus = state.runStatus,
+                                    isExportingThread = state.isExportingThread,
+                                    onToggleStar = onToggleStar,
+                                    onToggleUnread = onToggleUnread,
+                                    onToggleArchive = handleToggleArchive,
+                                    onTogglePin = onTogglePin,
+                                    onCloseThread = { onSelectThread(null) },
+                                    onRenameThread = onRenameThread,
+                                    onUpdateThreadNote = onUpdateThreadNote,
+                                    onUpdateThreadSnooze = onUpdateThreadSnooze,
+                                    onExecPolicyChange = { policy ->
+                                        state.selectedDetail?.id?.let { onUpdateExecPolicy(it, policy) }
+                                    },
+                                    availableLabels = state.availableLabels,
+                                    onUpdateThreadLabels = onUpdateThreadLabels,
+                                    onExportThread = onExportThread,
+                                    onSendReply = onSendReply,
+                                    onCancelRun = onCancelRun,
+                                    queueItems = state.queue?.items.orEmpty(),
+                                    cancellingQueueItemId = state.cancellingQueueItemId,
+                                    onCancelQueueItem = onCancelQueueItem,
+                                    contextUsage = state.contextUsage,
+                                    onRewindMessage = onRewindMessage,
+                                    onReload = onReloadThread,
+                                    hasOlderMessages = state.hasOlderMessages,
+                                    isLoadingOlderMessages = state.isLoadingOlderMessages,
+                                    totalMessageCount = state.totalMessageCount,
+                                    onLoadOlderMessages = onLoadOlderMessages,
+                                    onNewSession = onOpenNewSession,
+                                    shortcuts = state.settings.shortcuts,
+                                    shortcutsPerRow = state.settings.shortcutsPerRow,
+                                    conversationFontScale = state.settings.conversationFontScale,
+                                    onConversationFontScaleChange = onConversationFontScaleChange,
+                                    pendingAttachments = state.pendingAttachmentsFor(state.selectedDetail?.id),
+                                    isUploadingAttachment = state.isUploadingAttachment,
+                                    onUpdateShortcuts = onUpdateShortcuts,
+                                    onSelectPreviousSession = onSelectPreviousSession,
+                                    onSelectNextSession = onSelectNextSession,
+                                    onUploadAttachment = onUploadAttachment,
+                                    onRemoveAttachment = onRemoveAttachment,
+                                    auth = state.auth,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            // 横画面でサイドバーを閉じている時だけ左上に小さい開くボタンを浮かせる
+                            if (!showSidebar) {
+                                FilledTonalIconButton(
+                                    onClick = { showSidebar = true },
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(6.dp)
+                                        .size(36.dp)
+                                        .focusProperties { canFocus = false }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = stringResource(R.string.toggle_sidebar),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {
@@ -802,6 +811,8 @@ private fun ThreadListPane(
     onListScroll: (Int, Int) -> Unit = { _, _ -> },
     inboxListFontScale: Float = 1f,
     onInboxListFontScaleChange: (Float) -> Unit = {},
+    onToggleSidebar: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val visibleThreads = remember(state.threads, state.searchResults, state.searchQuery, state.filter, state.selectedLabel, state.selectedWorkspace, state.selectedAgent, state.sortOrder) {
@@ -930,7 +941,53 @@ private fun ThreadListPane(
             onSearchFocusChange = { isSearchFocused = it },
             onRemoveSearchHistory = onRemoveSearchHistory,
             onClearSearchHistory = onClearSearchHistory,
-            onOpenFilters = { showFilterSheet = true }
+            onOpenFilters = { showFilterSheet = true },
+            leadingContent = onToggleSidebar?.let { toggle ->
+                {
+                    IconButton(
+                        onClick = toggle,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .focusProperties { canFocus = false }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuOpen,
+                            contentDescription = stringResource(R.string.toggle_sidebar),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            },
+            trailingContent = onOpenSettings?.let { openSettings ->
+                {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onRefresh,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .focusProperties { canFocus = false }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.refresh),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = openSettings,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .focusProperties { canFocus = false }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = stringResource(R.string.settings_title),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
         )
 
         HorizontalDivider()

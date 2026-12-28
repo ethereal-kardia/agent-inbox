@@ -103,16 +103,20 @@ fun ThreadListSearchAndFilterBar(
     onRemoveSearchHistory: (String) -> Unit,
     onClearSearchHistory: () -> Unit,
     onOpenFilters: () -> Unit,
+    leadingContent: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            leadingContent?.invoke()
+
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
@@ -160,6 +164,8 @@ fun ThreadListSearchAndFilterBar(
                     )
                 }
             }
+
+            trailingContent?.invoke()
         }
 
         if (shouldShowSearchHistory(searchQuery, searchHistory, isSearchFocused)) {
