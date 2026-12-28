@@ -68,11 +68,12 @@ import com.agentinbox.app.data.normalizeExecPolicy
 fun ExecPolicySelector(
     selected: String,
     enabled: Boolean,
-    onSelect: ((String) -> Unit)?
+    onSelect: ((String) -> Unit)?,
+    modifier: Modifier = Modifier
 ) {
     val current = normalizeExecPolicy(selected)
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {

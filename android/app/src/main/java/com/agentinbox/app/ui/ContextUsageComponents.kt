@@ -68,7 +68,9 @@ internal fun ContextUsagePill(usage: ContextUsageResponse?, onClick: () -> Unit)
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Medium,
-                color = contentColor
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

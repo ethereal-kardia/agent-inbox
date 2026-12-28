@@ -3,6 +3,7 @@ package com.agentinbox.app.ui
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -533,20 +534,29 @@ internal fun ChatInputBar(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-            // コンテキスト使用量ピル（取得できている時だけ出す）。タップで内訳シート。
-            if (contextUsage != null) {
-                ContextUsagePill(
-                    usage = contextUsage,
-                    onClick = { showContextSheet = true }
-                )
-            }
-
-            if (onExecPolicyChange != null) {
-                ExecPolicySelector(
-                    selected = execPolicy,
-                    enabled = !isSendingReply,
-                    onSelect = onExecPolicyChange
-                )
+            // 実行権限とコンテキスト使用量ピルを横1行に統合（狭いペインでも折り返さず横スクロールで収める）
+            if (onExecPolicyChange != null || contextUsage != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onExecPolicyChange != null) {
+                        ExecPolicySelector(
+                            selected = execPolicy,
+                            enabled = !isSendingReply,
+                            onSelect = onExecPolicyChange
+                        )
+                    }
+                    if (contextUsage != null) {
+                        ContextUsagePill(
+                            usage = contextUsage,
+                            onClick = { showContextSheet = true }
+                        )
+                    }
+                }
             }
 
             if (queuedItems.isNotEmpty()) {
