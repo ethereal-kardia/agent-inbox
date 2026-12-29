@@ -3,18 +3,22 @@ package com.agentinbox.app.ui
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -49,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -414,6 +420,7 @@ internal fun ChatInputBar(
     var editingShortcut by remember { mutableStateOf<ReplyShortcut?>(null) }
     var isAddingShortcut by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
+    var isInputFocused by remember { mutableStateOf(false) }
     if (showContextSheet && contextUsage != null) {
         ContextUsageSheet(usage = contextUsage, onDismiss = { showContextSheet = false })
     }
@@ -522,8 +529,8 @@ internal fun ChatInputBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             // 狭い画面・IME表示中・複数行入力でも最下段の送信ボタン行を常に確保するため、
             // 上部要素＋入力欄を weight(1f, fill = false) + verticalScroll で収める。
@@ -612,67 +619,102 @@ internal fun ChatInputBar(
                 onRemove = onRemoveAttachment
             )
 
-            // Row 2 (Middle): Full-width message input field
-            OutlinedTextField(
-                value = replyFieldValue,
-                onValueChange = { next ->
-                    replyFieldValue = next
-                    if (next.text != lastEmittedText) {
-                        lastEmittedText = next.text
-                        onReplyTextChange(next.text)
+            // Row 2 (Middle): Full-width compact message input field (min 36dp, expands up to 4 lines)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isInputFocused) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
                     }
-                },
-                placeholder = { Text(stringResource(placeholderResId)) },
-                enabled = !isSendingReply,
-                maxLines = 4,
+                ),
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(inputFocusRequester)
-                    .onPreviewKeyEvent { keyEvent ->
-                        when (
-                            resolveEscapeClearFocusAction(
-                                isEscapeKey = keyEvent.key == Key.Escape,
-                                isCtrlPressed = keyEvent.isCtrlPressed,
-                                isAltPressed = keyEvent.isAltPressed,
-                                isMetaPressed = keyEvent.isMetaPressed,
-                                isShiftPressed = keyEvent.isShiftPressed,
-                                isKeyDown = keyEvent.type == KeyEventType.KeyDown,
-                                isKeyUp = keyEvent.type == KeyEventType.KeyUp,
-                                repeatCount = keyEvent.nativeKeyEvent.repeatCount
-                            )
-                        ) {
-                            EscapeClearFocusAction.CLEAR_FOCUS -> {
-                                focusManager.clearFocus()
-                                return@onPreviewKeyEvent true
-                            }
-                            EscapeClearFocusAction.CONSUME_ONLY -> return@onPreviewKeyEvent true
-                            EscapeClearFocusAction.NONE -> Unit
+                    .heightIn(min = 36.dp)
+            ) {
+                BasicTextField(
+                    value = replyFieldValue,
+                    onValueChange = { next ->
+                        replyFieldValue = next
+                        if (next.text != lastEmittedText) {
+                            lastEmittedText = next.text
+                            onReplyTextChange(next.text)
                         }
-                        when (
-                            resolveCtrlEnterKeyAction(
-                                isEnterKey = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter,
-                                isCtrlPressed = keyEvent.isCtrlPressed,
-                                isAltPressed = keyEvent.isAltPressed,
-                                isMetaPressed = keyEvent.isMetaPressed,
-                                isShiftPressed = keyEvent.isShiftPressed,
-                                isKeyDown = keyEvent.type == KeyEventType.KeyDown,
-                                isKeyUp = keyEvent.type == KeyEventType.KeyUp,
-                                repeatCount = keyEvent.nativeKeyEvent.repeatCount,
-                                canSubmit = canSubmitCurrentReply
-                            )
-                        ) {
-                            CtrlEnterKeyAction.SUBMIT -> {
-                                submitCurrentReply()
-                                true
+                    },
+                    enabled = !isSendingReply,
+                    maxLines = 4,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .focusRequester(inputFocusRequester)
+                        .onFocusChanged { isInputFocused = it.isFocused }
+                        .onPreviewKeyEvent { keyEvent ->
+                            when (
+                                resolveEscapeClearFocusAction(
+                                    isEscapeKey = keyEvent.key == Key.Escape,
+                                    isCtrlPressed = keyEvent.isCtrlPressed,
+                                    isAltPressed = keyEvent.isAltPressed,
+                                    isMetaPressed = keyEvent.isMetaPressed,
+                                    isShiftPressed = keyEvent.isShiftPressed,
+                                    isKeyDown = keyEvent.type == KeyEventType.KeyDown,
+                                    isKeyUp = keyEvent.type == KeyEventType.KeyUp,
+                                    repeatCount = keyEvent.nativeKeyEvent.repeatCount
+                                )
+                            ) {
+                                EscapeClearFocusAction.CLEAR_FOCUS -> {
+                                    focusManager.clearFocus()
+                                    return@onPreviewKeyEvent true
+                                }
+                                EscapeClearFocusAction.CONSUME_ONLY -> return@onPreviewKeyEvent true
+                                EscapeClearFocusAction.NONE -> Unit
                             }
-                            CtrlEnterKeyAction.CONSUME_ONLY -> true
-                            CtrlEnterKeyAction.NONE -> false
+                            when (
+                                resolveCtrlEnterKeyAction(
+                                    isEnterKey = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter,
+                                    isCtrlPressed = keyEvent.isCtrlPressed,
+                                    isAltPressed = keyEvent.isAltPressed,
+                                    isMetaPressed = keyEvent.isMetaPressed,
+                                    isShiftPressed = keyEvent.isShiftPressed,
+                                    isKeyDown = keyEvent.type == KeyEventType.KeyDown,
+                                    isKeyUp = keyEvent.type == KeyEventType.KeyUp,
+                                    repeatCount = keyEvent.nativeKeyEvent.repeatCount,
+                                    canSubmit = canSubmitCurrentReply
+                                )
+                            ) {
+                                CtrlEnterKeyAction.SUBMIT -> {
+                                    submitCurrentReply()
+                                    true
+                                }
+                                CtrlEnterKeyAction.CONSUME_ONLY -> true
+                                CtrlEnterKeyAction.NONE -> false
+                            }
+                        },
+                    decorationBox = { innerTextField ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (replyFieldValue.text.isEmpty()) {
+                                Text(
+                                    text = stringResource(placeholderResId),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
                         }
                     }
-            )
+                )
+            }
             }
 
-            // Row 3 (Bottom): Image, File, Paste, Add, Clear + Send/Stop button (no horizontal scroll)
+            // Row 3 (Bottom): Image, File, Paste, Add, Clear + Send/Stop button (compact 34dp height)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -680,22 +722,26 @@ internal fun ChatInputBar(
             ) {
                 IconButton(
                     onClick = { imagePickerLauncher.launch("image/*") },
-                    enabled = !isSendingReply && !isUploadingAttachment
+                    enabled = !isSendingReply && !isUploadingAttachment,
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Image,
                         contentDescription = stringResource(R.string.shortcut_attach_image),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 IconButton(
                     onClick = { filePickerLauncher.launch("*/*") },
-                    enabled = !isSendingReply && !isUploadingAttachment
+                    enabled = !isSendingReply && !isUploadingAttachment,
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.AttachFile,
                         contentDescription = stringResource(R.string.shortcut_attach_file),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 IconButton(
@@ -705,23 +751,27 @@ internal fun ChatInputBar(
                             insertTextAtCursor(pasted)
                         }
                     },
-                    enabled = !isSendingReply
+                    enabled = !isSendingReply,
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentPaste,
                         contentDescription = stringResource(R.string.shortcut_paste),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 if (onNewSession != null) {
                     IconButton(
                         onClick = onNewSession,
-                        enabled = !isSendingReply
+                        enabled = !isSendingReply,
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = stringResource(R.string.new_session),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -729,14 +779,17 @@ internal fun ChatInputBar(
                     IconButton(
                         onClick = {
                             replyFieldValue = TextFieldValue("", TextRange.Zero)
+                            lastEmittedText = ""
                             onReplyTextChange("")
                         },
-                        enabled = !isSendingReply
+                        enabled = !isSendingReply,
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Clear,
                             contentDescription = stringResource(R.string.shortcut_clear),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -747,18 +800,19 @@ internal fun ChatInputBar(
                     IconButton(
                         onClick = onCancelRun,
                         enabled = !isCancelling,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         if (isCancelling) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Stop,
                                 contentDescription = stringResource(R.string.cancel_run),
-                                tint = MaterialTheme.colorScheme.error
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -767,7 +821,7 @@ internal fun ChatInputBar(
                     IconButton(
                         onClick = submitCurrentReply,
                         enabled = canSend,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
@@ -778,7 +832,8 @@ internal fun ChatInputBar(
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                            },
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
