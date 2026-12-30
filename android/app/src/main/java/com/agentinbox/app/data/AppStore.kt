@@ -33,7 +33,7 @@ data class AppSettings(
     val defaultWorkspace: String = "",
     val shortcuts: List<ReplyShortcut> = defaultReplyShortcuts(),
     val shortcutsPerRow: Int = 6,
-    val shortcutMaxRows: Int = 5,
+    val shortcutMaxRows: Int = 1,
     val savedWorkspaces: List<SavedWorkspace> = emptyList(),
     val notifyOnRunFinished: Boolean = true,
     val conversationFontScale: Float = 1f,
@@ -141,7 +141,7 @@ class AppStore(private val context: Context) {
             }.getOrDefault(defaultReplyShortcuts())
         }
         val perRow = (prefs[KEY_SHORTCUTS_PER_ROW] ?: 6).coerceIn(2, 8)
-        val maxRows = (prefs[KEY_SHORTCUT_MAX_ROWS] ?: 5).coerceIn(1, 10)
+        val maxRows = (prefs[KEY_SHORTCUT_MAX_ROWS] ?: 1).coerceIn(1, 10)
         val notifyOnRunFinished = prefs[KEY_NOTIFY_RUN_FINISHED] ?: true
         val savedWorkspacesRaw = prefs[KEY_SAVED_WORKSPACES]
         val savedWorkspaces = if (savedWorkspacesRaw.isNullOrBlank()) {

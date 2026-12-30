@@ -114,7 +114,7 @@ internal const val MIN_SHORTCUT_COLUMNS = 2
 internal const val MAX_SHORTCUT_COLUMNS = 8
 internal const val MIN_SHORTCUT_MAX_ROWS = 1
 internal const val MAX_SHORTCUT_MAX_ROWS = 10
-internal const val DEFAULT_SHORTCUT_MAX_ROWS = 5
+internal const val DEFAULT_SHORTCUT_MAX_ROWS = 1
 internal const val SHORTCUT_BUTTON_HEIGHT_DP = 26
 internal const val SHORTCUT_ROW_SPACING_DP = 3
 
@@ -128,6 +128,14 @@ internal fun shortcutGridRowCount(shortcutCount: Int, columns: Int): Int {
     if (shortcutCount <= 0) return 1
     val safeCols = clampShortcutColumns(columns)
     return (shortcutCount + safeCols - 1) / safeCols
+}
+
+/** 設定段数（1..10）と登録件数から、グリッドに描画する総段数を返す。 */
+internal fun shortcutGridTotalRows(shortcutCount: Int, columns: Int, targetRows: Int): Int {
+    val safeCols = clampShortcutColumns(columns)
+    val safeTarget = clampShortcutMaxRows(targetRows)
+    val filledRows = if (shortcutCount <= 0) 0 else (shortcutCount + safeCols - 1) / safeCols
+    return maxOf(filledRows, safeTarget)
 }
 
 internal fun shortcutGridMaxHeightDp(maxRows: Int): Int {
@@ -195,8 +203,8 @@ fun ShortcutGridBar(
 ) {
     val safeCols = clampShortcutColumns(columns)
     val safeMaxRows = clampShortcutMaxRows(maxRows)
-    val rows = if (shortcuts.isEmpty()) emptyList() else shortcuts.chunked(safeCols)
-    val needsScroll = rows.size > safeMaxRows
+    val totalRows = shortcutGridTotalRows(shortcuts.size, safeCols, safeMaxRows)
+    val needsScroll = totalRows > safeMaxRows
     val gridModifier = if (needsScroll) {
         Modifier
             .fillMaxWidth()
@@ -209,45 +217,16 @@ fun ShortcutGridBar(
         modifier = gridModifier,
         verticalArrangement = Arrangement.spacedBy(SHORTCUT_ROW_SPACING_DP.dp)
     ) {
-        if (rows.isEmpty()) {
+        for (rowIndex in 0 until totalRows) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(SHORTCUT_BUTTON_HEIGHT_DP.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .combinedClickable(
-                            enabled = enabled,
-                            onClick = onAddShortcut,
-                            onLongClick = onAddShortcut
-                        )
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = stringResource(R.string.shortcut_add),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        } else {
-            rows.forEachIndexed { rowIndex, rowItems ->
-                val isLastRow = rowIndex == rows.lastIndex
-                val spareSlots = (safeCols - rowItems.size).coerceAtLeast(0)
-                val showTrailingAdd = isLastRow && spareSlots > 0
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    rowItems.forEach { item ->
+                for (colIndex in 0 until safeCols) {
+                    val slotIndex = rowIndex * safeCols + colIndex
+                    val item = shortcuts.getOrNull(slotIndex)
+                    if (item != null) {
                         val isSend = item.action == ShortcutActionType.SEND_TEXT
                         val isSessionNav = item.action == ShortcutActionType.PREV_SESSION ||
                             item.action == ShortcutActionType.NEXT_SESSION ||
@@ -292,12 +271,15 @@ fun ShortcutGridBar(
                                 )
                             }
                         }
-                    }
-                    if (showTrailingAdd) {
+                    } else {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            ),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(SHORTCUT_BUTTON_HEIGHT_DP.dp)
@@ -312,13 +294,10 @@ fun ShortcutGridBar(
                                 Icon(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = stringResource(R.string.shortcut_add),
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
-                    }
-                    repeat((spareSlots - if (showTrailingAdd) 1 else 0).coerceAtLeast(0)) {
-                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }

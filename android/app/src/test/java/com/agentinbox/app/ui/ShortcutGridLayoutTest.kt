@@ -35,6 +35,14 @@ class ShortcutGridLayoutTest {
     }
 
     @Test
+    fun shortcutGridTotalRows_expandsToTargetRowsWithEmptySlots() {
+        assertEquals(2, shortcutGridTotalRows(shortcutCount = 6, columns = 6, targetRows = 2))
+        assertEquals(5, shortcutGridTotalRows(shortcutCount = 6, columns = 6, targetRows = 5))
+        assertEquals(10, shortcutGridTotalRows(shortcutCount = 0, columns = 6, targetRows = 10))
+        assertEquals(4, shortcutGridTotalRows(shortcutCount = 20, columns = 6, targetRows = 2))
+    }
+
+    @Test
     fun shortcutGridMaxHeightDp_matchesCompactDimensions() {
         // 26dp button + 3dp spacing
         assertEquals(26, shortcutGridMaxHeightDp(1))
