@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
                             onRemoveWorkspace = { viewModel.removeSavedWorkspace(it) },
                             onShortcutsChange = { viewModel.updateReplyShortcuts(it) },
                             onShortcutsPerRowChange = { viewModel.updateShortcutsPerRow(it) },
+                            onShortcutMaxRowsChange = { viewModel.updateShortcutMaxRows(it) },
                             onCheckUpdate = {
                                 if (BuildConfig.ENABLE_SELF_UPDATE) {
                                     viewModel.checkForUpdate(silent = false)

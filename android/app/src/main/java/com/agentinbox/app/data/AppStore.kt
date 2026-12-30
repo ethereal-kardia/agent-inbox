@@ -33,6 +33,7 @@ data class AppSettings(
     val defaultWorkspace: String = "",
     val shortcuts: List<ReplyShortcut> = defaultReplyShortcuts(),
     val shortcutsPerRow: Int = 6,
+    val shortcutMaxRows: Int = 5,
     val savedWorkspaces: List<SavedWorkspace> = emptyList(),
     val notifyOnRunFinished: Boolean = true,
     val conversationFontScale: Float = 1f,
@@ -71,6 +72,7 @@ class AppStore(private val context: Context) {
         private val KEY_DEFAULT_WORKSPACE = stringPreferencesKey("default_workspace")
         private val KEY_REPLY_SHORTCUTS = stringPreferencesKey("reply_shortcuts_json")
         private val KEY_SHORTCUTS_PER_ROW = intPreferencesKey("shortcuts_per_row")
+        private val KEY_SHORTCUT_MAX_ROWS = intPreferencesKey("shortcut_max_rows")
         private val KEY_THREAD_DRAFTS = stringPreferencesKey("thread_drafts_json")
         private val KEY_SAVED_WORKSPACES = stringPreferencesKey("saved_workspaces_json")
         private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history_json")
@@ -139,6 +141,7 @@ class AppStore(private val context: Context) {
             }.getOrDefault(defaultReplyShortcuts())
         }
         val perRow = (prefs[KEY_SHORTCUTS_PER_ROW] ?: 6).coerceIn(2, 8)
+        val maxRows = (prefs[KEY_SHORTCUT_MAX_ROWS] ?: 5).coerceIn(1, 10)
         val notifyOnRunFinished = prefs[KEY_NOTIFY_RUN_FINISHED] ?: true
         val savedWorkspacesRaw = prefs[KEY_SAVED_WORKSPACES]
         val savedWorkspaces = if (savedWorkspacesRaw.isNullOrBlank()) {
@@ -156,6 +159,7 @@ class AppStore(private val context: Context) {
             defaultWorkspace = workspace,
             shortcuts = shortcuts,
             shortcutsPerRow = perRow,
+            shortcutMaxRows = maxRows,
             savedWorkspaces = savedWorkspaces,
             notifyOnRunFinished = notifyOnRunFinished,
             conversationFontScale = conversationFontScale,
@@ -293,6 +297,12 @@ class AppStore(private val context: Context) {
     suspend fun saveShortcutsPerRow(columns: Int) {
         dataStore.edit { prefs ->
             prefs[KEY_SHORTCUTS_PER_ROW] = columns.coerceIn(2, 8)
+        }
+    }
+
+    suspend fun saveShortcutMaxRows(rows: Int) {
+        dataStore.edit { prefs ->
+            prefs[KEY_SHORTCUT_MAX_ROWS] = rows.coerceIn(1, 10)
         }
     }
 

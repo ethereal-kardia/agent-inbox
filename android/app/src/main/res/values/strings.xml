@@ -195,6 +195,7 @@
     <string name="shortcut_action_reload_short">Reload</string>
     <string name="settings_section_shortcuts">Reply Shortcuts</string>
     <string name="settings_shortcuts_per_row">Buttons per row (even grid)</string>
+    <string name="settings_shortcuts_max_rows">Max visible rows (scrolls beyond)</string>
     <string name="settings_shortcuts_hint">Long-press any shortcut button in chat to edit or add.</string>
     <string name="workspace_field_label">Workspace</string>
     <string name="workspace_home_default">~ (Home)</string>

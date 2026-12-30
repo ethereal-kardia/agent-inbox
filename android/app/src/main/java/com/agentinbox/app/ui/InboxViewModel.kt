@@ -2446,6 +2446,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateShortcutMaxRows(rows: Int) {
+        viewModelScope.launch {
+            store.saveShortcutMaxRows(rows)
+        }
+    }
+
     fun exportThread(
         threadId: String,
         includeThinking: Boolean = false,

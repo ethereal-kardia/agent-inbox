@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
@@ -105,21 +108,57 @@ internal fun execPolicyLabelRes(policy: String): Int = when (normalizeExecPolicy
     else -> R.string.exec_policy_yolo
 }
 
+internal const val MIN_SHORTCUT_COLUMNS = 2
+internal const val MAX_SHORTCUT_COLUMNS = 8
+internal const val MIN_SHORTCUT_MAX_ROWS = 1
+internal const val MAX_SHORTCUT_MAX_ROWS = 10
+internal const val DEFAULT_SHORTCUT_MAX_ROWS = 5
+internal const val SHORTCUT_BUTTON_HEIGHT_DP = 26
+internal const val SHORTCUT_ROW_SPACING_DP = 3
+
+internal fun clampShortcutColumns(columns: Int): Int =
+    columns.coerceIn(MIN_SHORTCUT_COLUMNS, MAX_SHORTCUT_COLUMNS)
+
+internal fun clampShortcutMaxRows(maxRows: Int): Int =
+    maxRows.coerceIn(MIN_SHORTCUT_MAX_ROWS, MAX_SHORTCUT_MAX_ROWS)
+
+internal fun shortcutGridRowCount(shortcutCount: Int, columns: Int): Int {
+    if (shortcutCount <= 0) return 1
+    val safeCols = clampShortcutColumns(columns)
+    return (shortcutCount + safeCols - 1) / safeCols
+}
+
+internal fun shortcutGridMaxHeightDp(maxRows: Int): Int {
+    val safeRows = clampShortcutMaxRows(maxRows)
+    return safeRows * SHORTCUT_BUTTON_HEIGHT_DP + (safeRows - 1) * SHORTCUT_ROW_SPACING_DP
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ShortcutGridBar(
     shortcuts: List<ReplyShortcut>,
     columns: Int,
+    maxRows: Int = DEFAULT_SHORTCUT_MAX_ROWS,
     enabled: Boolean,
     onShortcutTap: (ReplyShortcut) -> Unit,
     onShortcutLongPress: (ReplyShortcut) -> Unit,
     onAddShortcut: () -> Unit
 ) {
-    val safeCols = columns.coerceIn(2, 8)
+    val safeCols = clampShortcutColumns(columns)
+    val safeMaxRows = clampShortcutMaxRows(maxRows)
     val rows = if (shortcuts.isEmpty()) emptyList() else shortcuts.chunked(safeCols)
+    val needsScroll = rows.size > safeMaxRows
+    val gridModifier = if (needsScroll) {
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = shortcutGridMaxHeightDp(safeMaxRows).dp)
+            .verticalScroll(rememberScrollState())
+    } else {
+        Modifier.fillMaxWidth()
+    }
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = gridModifier,
+        verticalArrangement = Arrangement.spacedBy(SHORTCUT_ROW_SPACING_DP.dp)
     ) {
         if (rows.isEmpty()) {
             Row(
@@ -127,13 +166,13 @@ fun ShortcutGridBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .height(SHORTCUT_BUTTON_HEIGHT_DP.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .combinedClickable(
                             enabled = enabled,
                             onClick = onAddShortcut,
@@ -144,13 +183,16 @@ fun ShortcutGridBar(
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = stringResource(R.string.shortcut_add),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
         } else {
-            rows.forEach { rowItems ->
+            rows.forEachIndexed { rowIndex, rowItems ->
+                val isLastRow = rowIndex == rows.lastIndex
+                val spareSlots = (safeCols - rowItems.size).coerceAtLeast(0)
+                val showTrailingAdd = isLastRow && spareSlots > 0
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -174,14 +216,14 @@ fun ShortcutGridBar(
                         val fallbackLabel = shortcutActionShortRes(item.action)
                             ?.let { stringResource(it) } ?: item.text
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             color = containerColor,
                             contentColor = contentColor,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .height(SHORTCUT_BUTTON_HEIGHT_DP.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .combinedClickable(
                                     enabled = enabled,
                                     onClick = { onShortcutTap(item) },
@@ -194,7 +236,7 @@ fun ShortcutGridBar(
                             ) {
                                 Text(
                                     text = item.label.ifBlank { fallbackLabel },
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (isSend || isSessionNav) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -202,7 +244,31 @@ fun ShortcutGridBar(
                             }
                         }
                     }
-                    repeat((safeCols - rowItems.size).coerceAtLeast(0)) {
+                    if (showTrailingAdd) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(SHORTCUT_BUTTON_HEIGHT_DP.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .combinedClickable(
+                                    enabled = enabled,
+                                    onClick = onAddShortcut,
+                                    onLongClick = onAddShortcut
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = stringResource(R.string.shortcut_add),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                    repeat((spareSlots - if (showTrailingAdd) 1 else 0).coerceAtLeast(0)) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
@@ -412,8 +478,10 @@ fun AttachmentChipsRow(
 fun ShortcutSettingsSection(
     shortcuts: List<ReplyShortcut>,
     shortcutsPerRow: Int,
+    shortcutMaxRows: Int = DEFAULT_SHORTCUT_MAX_ROWS,
     onShortcutsChange: (List<ReplyShortcut>) -> Unit,
-    onShortcutsPerRowChange: (Int) -> Unit
+    onShortcutsPerRowChange: (Int) -> Unit,
+    onShortcutMaxRowsChange: (Int) -> Unit = {}
 ) {
     var editingTarget by remember { mutableStateOf<ReplyShortcut?>(null) }
     var isAddingNew by remember { mutableStateOf(false) }
@@ -466,6 +534,25 @@ fun ShortcutSettingsSection(
                             selected = shortcutsPerRow == cols,
                             onClick = { onShortcutsPerRowChange(cols) },
                             label = { Text("$cols") }
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_shortcuts_max_rows),
+                    style = MaterialTheme.typography.titleSmall
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    (MIN_SHORTCUT_MAX_ROWS..MAX_SHORTCUT_MAX_ROWS).forEach { rows ->
+                        FilterChip(
+                            selected = shortcutMaxRows == rows,
+                            onClick = { onShortcutMaxRowsChange(rows) },
+                            label = { Text("$rows") }
                         )
                     }
                 }
@@ -561,6 +648,7 @@ fun ShortcutSettingsSection(
                     onClick = {
                         onShortcutsChange(defaultReplyShortcuts())
                         onShortcutsPerRowChange(6)
+                        onShortcutMaxRowsChange(DEFAULT_SHORTCUT_MAX_ROWS)
                     }
                 ) {
                     Icon(

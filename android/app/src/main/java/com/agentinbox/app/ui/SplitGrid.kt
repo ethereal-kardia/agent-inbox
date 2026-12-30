@@ -461,6 +461,7 @@ private fun SplitPaneCell(
                 onNewSession = onOpenNewSession,
                 shortcuts = state.settings.shortcuts,
                 shortcutsPerRow = state.settings.shortcutsPerRow,
+                shortcutMaxRows = state.settings.shortcutMaxRows,
                 conversationFontScale = state.settings.conversationFontScale,
                 onConversationFontScaleChange = onConversationFontScaleChange,
                 pendingAttachments = state.pendingAttachmentsFor(threadId),

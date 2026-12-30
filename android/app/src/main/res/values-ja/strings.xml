@@ -176,6 +176,7 @@
     <string name="shortcut_action_next_session_short">次</string>
     <string name="settings_section_shortcuts">返信ショートカット</string>
     <string name="settings_shortcuts_per_row">1行あたりのボタン数（均等割付）</string>
+    <string name="settings_shortcuts_max_rows">最大表示段数（超えたらスクロール）</string>
     <string name="settings_shortcuts_hint">返信欄のボタンを長押ししても編集・追加できます。</string>
     <string name="workspace_field_label">ワークスペース</string>
     <string name="workspace_home_default">~ (ホーム)</string>

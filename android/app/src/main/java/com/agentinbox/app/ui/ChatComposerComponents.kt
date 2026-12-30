@@ -365,6 +365,7 @@ internal fun NewSessionPane(
             onNewSession = null,
             shortcuts = state.settings.shortcuts,
             shortcutsPerRow = state.settings.shortcutsPerRow,
+            shortcutMaxRows = state.settings.shortcutMaxRows,
             pendingAttachments = state.pendingAttachmentsFor(NEW_SESSION_THREAD_ID),
             isUploadingAttachment = state.isUploadingAttachment,
             onUpdateShortcuts = onUpdateShortcuts,
@@ -395,6 +396,7 @@ internal fun ChatInputBar(
     onNewSession: (() -> Unit)?,
     shortcuts: List<ReplyShortcut>,
     shortcutsPerRow: Int,
+    shortcutMaxRows: Int = DEFAULT_SHORTCUT_MAX_ROWS,
     pendingAttachments: List<UploadResponse>,
     isUploadingAttachment: Boolean,
     onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
@@ -582,6 +584,7 @@ internal fun ChatInputBar(
                 shortcuts = if (allowThreadActions) shortcuts
                     else shortcuts.filter { !it.action.isThreadAction },
                 columns = shortcutsPerRow,
+                maxRows = shortcutMaxRows,
                 enabled = !isSendingReply,
                 onShortcutTap = { sc ->
                     when (sc.action) {

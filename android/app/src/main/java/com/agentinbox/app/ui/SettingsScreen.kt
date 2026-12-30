@@ -186,6 +186,7 @@ fun SettingsScreen(
     onRemoveWorkspace: (String) -> Unit,
     onShortcutsChange: (List<ReplyShortcut>) -> Unit,
     onShortcutsPerRowChange: (Int) -> Unit,
+    onShortcutMaxRowsChange: (Int) -> Unit = {},
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onDisconnect: () -> Unit,
@@ -612,8 +613,10 @@ fun SettingsScreen(
             ShortcutSettingsSection(
                 shortcuts = state.settings.shortcuts,
                 shortcutsPerRow = state.settings.shortcutsPerRow,
+                shortcutMaxRows = state.settings.shortcutMaxRows,
                 onShortcutsChange = onShortcutsChange,
-                onShortcutsPerRowChange = onShortcutsPerRowChange
+                onShortcutsPerRowChange = onShortcutsPerRowChange,
+                onShortcutMaxRowsChange = onShortcutMaxRowsChange
             )
 
             // Section 3: Connection
