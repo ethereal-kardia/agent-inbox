@@ -270,4 +270,70 @@ class ChatComposerKeyEventTest {
             )
         )
     }
+
+    @Test
+    fun unhandledArrowKeyDownAndUpAreConsumedToKeepFocus() {
+        assertTrue(
+            shouldConsumeUnhandledArrowKey(
+                isArrowKey = true,
+                isAltPressed = false,
+                isMetaPressed = false,
+                isKeyDown = true,
+                isKeyUp = false
+            )
+        )
+        assertTrue(
+            shouldConsumeUnhandledArrowKey(
+                isArrowKey = true,
+                isAltPressed = false,
+                isMetaPressed = false,
+                isKeyDown = false,
+                isKeyUp = true
+            )
+        )
+    }
+
+    @Test
+    fun unhandledArrowKeyWithAltOrMetaPassesThrough() {
+        assertFalse(
+            shouldConsumeUnhandledArrowKey(
+                isArrowKey = true,
+                isAltPressed = true,
+                isMetaPressed = false,
+                isKeyDown = true,
+                isKeyUp = false
+            )
+        )
+        assertFalse(
+            shouldConsumeUnhandledArrowKey(
+                isArrowKey = true,
+                isAltPressed = false,
+                isMetaPressed = true,
+                isKeyDown = true,
+                isKeyUp = false
+            )
+        )
+    }
+
+    @Test
+    fun nonArrowKeyAndUnknownEventTypePassThrough() {
+        assertFalse(
+            shouldConsumeUnhandledArrowKey(
+                isArrowKey = false,
+                isAltPressed = false,
+                isMetaPressed = false,
+                isKeyDown = true,
+                isKeyUp = false
+            )
+        )
+        assertFalse(
+            shouldConsumeUnhandledArrowKey(
+                isArrowKey = true,
+                isAltPressed = false,
+                isMetaPressed = false,
+                isKeyDown = false,
+                isKeyUp = false
+            )
+        )
+    }
 }

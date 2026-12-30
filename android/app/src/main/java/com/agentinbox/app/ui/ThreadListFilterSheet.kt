@@ -161,7 +161,8 @@ fun ThreadListSearchAndFilterBar(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .weight(1f)
-                            .onFocusChanged { onSearchFocusChange(it.isFocused) },
+                            .onFocusChanged { onSearchFocusChange(it.isFocused) }
+                            .keepFocusOnArrowKeys(),
                         decorationBox = { innerTextField ->
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (searchQuery.isEmpty()) {

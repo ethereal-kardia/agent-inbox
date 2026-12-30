@@ -50,8 +50,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
@@ -62,6 +64,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -655,6 +658,7 @@ internal fun ChatInputBar(
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                         .focusRequester(inputFocusRequester)
                         .onFocusChanged { isInputFocused = it.isFocused }
+                        .keepFocusOnArrowKeys()
                         .onPreviewKeyEvent { keyEvent ->
                             when (
                                 resolveEscapeClearFocusAction(
@@ -986,3 +990,47 @@ internal fun resolveEscapeClearFocusAction(
     }
     return EscapeClearFocusAction.NONE
 }
+
+/**
+ * テキスト入力欄がカーソル移動等で消費しなかった矢印キー（端到達や1行時の上下など）を
+ * バブリング段階で消費すべきか判定する。
+ * Alt/Meta 併用は将来のグローバルショートカット用に素通しし、通常の矢印・Shift/Ctrl 併用は消費して
+ * Compose のフォーカス移動による意図しないフォーカス外れを防ぐ。
+ */
+internal fun shouldConsumeUnhandledArrowKey(
+    isArrowKey: Boolean,
+    isAltPressed: Boolean,
+    isMetaPressed: Boolean,
+    isKeyDown: Boolean,
+    isKeyUp: Boolean
+): Boolean {
+    if (!isArrowKey || isAltPressed || isMetaPressed) return false
+    return isKeyDown || isKeyUp
+}
+
+/**
+ * 文字入力欄で矢印キーを押しても隣接要素へフォーカスが外れないようにする Modifier。
+ * BasicTextField の内部カーソル移動は onKeyEvent より先に実行されるため、
+ * 移動できない端の矢印キーのみを onKeyEvent で消費し、さらに focusProperties で4方向の脱出も遮断する。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun Modifier.keepFocusOnArrowKeys(): Modifier = this
+    .focusProperties {
+        up = FocusRequester.Cancel
+        down = FocusRequester.Cancel
+        left = FocusRequester.Cancel
+        right = FocusRequester.Cancel
+    }
+    .onKeyEvent { keyEvent ->
+        val isArrowKey = keyEvent.key == Key.DirectionUp ||
+            keyEvent.key == Key.DirectionDown ||
+            keyEvent.key == Key.DirectionLeft ||
+            keyEvent.key == Key.DirectionRight
+        shouldConsumeUnhandledArrowKey(
+            isArrowKey = isArrowKey,
+            isAltPressed = keyEvent.isAltPressed,
+            isMetaPressed = keyEvent.isMetaPressed,
+            isKeyDown = keyEvent.type == KeyEventType.KeyDown,
+            isKeyUp = keyEvent.type == KeyEventType.KeyUp
+        )
+    }
