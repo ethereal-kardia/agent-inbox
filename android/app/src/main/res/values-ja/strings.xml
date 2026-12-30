@@ -178,6 +178,12 @@
     <string name="settings_shortcuts_per_row">1行あたりのボタン数（均等割付）</string>
     <string name="settings_shortcuts_max_rows">最大表示段数（超えたらスクロール）</string>
     <string name="settings_shortcuts_hint">返信欄のボタンを長押ししても編集・追加できます。</string>
+    <string name="shortcut_row_header">%1$d段目 (%2$d/%3$d)</string>
+    <string name="shortcut_row_move_up">段を上へ移動</string>
+    <string name="shortcut_row_move_down">段を下へ移動</string>
+    <string name="shortcut_add_to_row">この段に追加</string>
+    <string name="shortcut_move_up">上へ移動</string>
+    <string name="shortcut_move_down">下へ移動</string>
     <string name="workspace_field_label">ワークスペース</string>
     <string name="workspace_home_default">~ (ホーム)</string>
     <string name="workspace_section_pinned">ピン留め</string>

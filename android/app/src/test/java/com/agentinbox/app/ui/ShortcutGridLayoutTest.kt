@@ -1,5 +1,6 @@
 package com.agentinbox.app.ui
 
+import com.agentinbox.app.data.ReplyShortcut
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -40,5 +41,33 @@ class ShortcutGridLayoutTest {
         assertEquals(142, shortcutGridMaxHeightDp(5))
         assertEquals(287, shortcutGridMaxHeightDp(10))
         assertEquals(287, shortcutGridMaxHeightDp(20))
+    }
+
+    @Test
+    fun moveShortcut_reordersItemAndIgnoresOutOfBounds() {
+        val items = listOf("a", "b", "c").map { ReplyShortcut(id = it, label = it, text = it) }
+        assertEquals(listOf("b", "a", "c"), moveShortcut(items, 0, 1).map { it.id })
+        assertEquals(listOf("a", "c", "b"), moveShortcut(items, 2, 1).map { it.id })
+        assertEquals(listOf("a", "b", "c"), moveShortcut(items, -1, 1).map { it.id })
+        assertEquals(listOf("a", "b", "c"), moveShortcut(items, 0, 9).map { it.id })
+    }
+
+    @Test
+    fun moveShortcutRow_swapsRowsWithTailPreserved() {
+        val items = listOf("1", "2", "3", "4", "5").map { ReplyShortcut(id = it, label = it, text = it) }
+        // columns=3 -> row0=[1,2,3], row1=[4,5]
+        assertEquals(listOf("4", "5", "1", "2", "3"), moveShortcutRow(items, 3, 1, 0).map { it.id })
+        assertEquals(listOf("4", "5", "1", "2", "3"), moveShortcutRow(items, 3, 0, 1).map { it.id })
+        assertEquals(listOf("1", "2", "3", "4", "5"), moveShortcutRow(items, 3, 0, 5).map { it.id })
+    }
+
+    @Test
+    fun insertShortcutInRow_insertsAtEndOfTargetRow() {
+        val items = listOf("1", "2", "3", "4").map { ReplyShortcut(id = it, label = it, text = it) }
+        val extra = ReplyShortcut(id = "x", label = "x", text = "x")
+        // columns=2 -> row0=[1,2], row1=[3,4]
+        assertEquals(listOf("1", "2", "x", "3", "4"), insertShortcutInRow(items, 2, 0, extra).map { it.id })
+        assertEquals(listOf("1", "2", "3", "4", "x"), insertShortcutInRow(items, 2, 1, extra).map { it.id })
+        assertEquals(listOf("1", "2", "3", "4", "x"), insertShortcutInRow(items, 2, 9, extra).map { it.id })
     }
 }

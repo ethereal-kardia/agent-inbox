@@ -197,6 +197,12 @@
     <string name="settings_shortcuts_per_row">Buttons per row (even grid)</string>
     <string name="settings_shortcuts_max_rows">Max visible rows (scrolls beyond)</string>
     <string name="settings_shortcuts_hint">Long-press any shortcut button in chat to edit or add.</string>
+    <string name="shortcut_row_header">Row %1$d (%2$d/%3$d)</string>
+    <string name="shortcut_row_move_up">Move row up</string>
+    <string name="shortcut_row_move_down">Move row down</string>
+    <string name="shortcut_add_to_row">Add shortcut to row</string>
+    <string name="shortcut_move_up">Move up</string>
+    <string name="shortcut_move_down">Move down</string>
     <string name="workspace_field_label">Workspace</string>
     <string name="workspace_home_default">~ (Home)</string>
     <string name="workspace_section_pinned">Pinned</string>

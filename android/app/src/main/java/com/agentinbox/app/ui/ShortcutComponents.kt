@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -131,6 +133,53 @@ internal fun shortcutGridRowCount(shortcutCount: Int, columns: Int): Int {
 internal fun shortcutGridMaxHeightDp(maxRows: Int): Int {
     val safeRows = clampShortcutMaxRows(maxRows)
     return safeRows * SHORTCUT_BUTTON_HEIGHT_DP + (safeRows - 1) * SHORTCUT_ROW_SPACING_DP
+}
+
+/** 1件のショートカットを fromIndex から toIndex へ移動した新しいリストを返す。 */
+internal fun moveShortcut(
+    shortcuts: List<ReplyShortcut>,
+    fromIndex: Int,
+    toIndex: Int
+): List<ReplyShortcut> {
+    if (fromIndex !in shortcuts.indices || toIndex !in shortcuts.indices || fromIndex == toIndex) {
+        return shortcuts
+    }
+    val mutable = shortcuts.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    return mutable
+}
+
+/** 列数で分割した段まるごとを fromRow から toRow へ移動した新しいリストを返す。 */
+internal fun moveShortcutRow(
+    shortcuts: List<ReplyShortcut>,
+    columns: Int,
+    fromRow: Int,
+    toRow: Int
+): List<ReplyShortcut> {
+    if (shortcuts.isEmpty()) return shortcuts
+    val safeCols = clampShortcutColumns(columns)
+    val rows = shortcuts.chunked(safeCols).toMutableList()
+    if (fromRow !in rows.indices || toRow !in rows.indices || fromRow == toRow) {
+        return shortcuts
+    }
+    val moved = rows.removeAt(fromRow)
+    rows.add(toRow, moved)
+    return rows.flatten()
+}
+
+/** 指定段（0-indexed）の末尾位置にショートカットを挿入した新しいリストを返す。 */
+internal fun insertShortcutInRow(
+    shortcuts: List<ReplyShortcut>,
+    columns: Int,
+    rowIndex: Int,
+    shortcut: ReplyShortcut
+): List<ReplyShortcut> {
+    val safeCols = clampShortcutColumns(columns)
+    val insertAt = ((rowIndex.coerceAtLeast(0) + 1) * safeCols).coerceAtMost(shortcuts.size)
+    val mutable = shortcuts.toMutableList()
+    mutable.add(insertAt, shortcut)
+    return mutable
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -485,24 +534,29 @@ fun ShortcutSettingsSection(
 ) {
     var editingTarget by remember { mutableStateOf<ReplyShortcut?>(null) }
     var isAddingNew by remember { mutableStateOf(false) }
+    var addingToRowIndex by remember { mutableStateOf<Int?>(null) }
+    val safeCols = clampShortcutColumns(shortcutsPerRow)
 
     if (isAddingNew || editingTarget != null) {
         val current = editingTarget
+        val targetRow = addingToRowIndex
         ShortcutEditDialog(
             initial = current,
             onDismiss = {
                 editingTarget = null
                 isAddingNew = false
+                addingToRowIndex = null
             },
             onSave = { updated ->
-                val next = if (current == null) {
-                    shortcuts + updated
-                } else {
-                    shortcuts.map { if (it.id == current.id) updated else it }
+                val next = when {
+                    current != null -> shortcuts.map { if (it.id == current.id) updated else it }
+                    targetRow != null -> insertShortcutInRow(shortcuts, safeCols, targetRow, updated)
+                    else -> shortcuts + updated
                 }
                 onShortcutsChange(next)
                 editingTarget = null
                 isAddingNew = false
+                addingToRowIndex = null
             },
             onDelete = if (current != null) {
                 {
@@ -566,64 +620,180 @@ fun ShortcutSettingsSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            shortcuts.forEach { item ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val groupedRows = shortcuts.chunked(safeCols)
+            groupedRows.forEachIndexed { rowIndex, rowItems ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    val actionLabelRes = shortcutActionLabelRes(item.action)
-                    val badgeColor = when (item.action) {
-                        ShortcutActionType.SEND_TEXT -> MaterialTheme.colorScheme.secondaryContainer
-                        ShortcutActionType.PREV_SESSION,
-                        ShortcutActionType.NEXT_SESSION -> MaterialTheme.colorScheme.tertiaryContainer
-                        else -> if (item.action.isThreadAction) MaterialTheme.colorScheme.tertiaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = badgeColor,
-                        modifier = Modifier.width(56.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = item.label.ifBlank { stringResource(actionLabelRes) },
+                                text = stringResource(
+                                    R.string.shortcut_row_header,
+                                    rowIndex + 1,
+                                    rowItems.size,
+                                    safeCols
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
                             )
+                            IconButton(
+                                onClick = {
+                                    onShortcutsChange(
+                                        moveShortcutRow(shortcuts, safeCols, rowIndex, rowIndex - 1)
+                                    )
+                                },
+                                enabled = rowIndex > 0,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowUp,
+                                    contentDescription = stringResource(R.string.shortcut_row_move_up),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    onShortcutsChange(
+                                        moveShortcutRow(shortcuts, safeCols, rowIndex, rowIndex + 1)
+                                    )
+                                },
+                                enabled = rowIndex < groupedRows.lastIndex,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = stringResource(R.string.shortcut_row_move_down),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    editingTarget = null
+                                    addingToRowIndex = rowIndex
+                                    isAddingNew = true
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = stringResource(R.string.shortcut_add_to_row),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.text.ifBlank { stringResource(actionLabelRes) },
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = stringResource(actionLabelRes),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = { editingTarget = item }) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = stringResource(R.string.shortcut_edit),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(onClick = { onShortcutsChange(shortcuts.filterNot { it.id == item.id }) }) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = stringResource(R.string.shortcut_delete),
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
+
+                        rowItems.forEachIndexed { colIndex, item ->
+                            val globalIndex = rowIndex * safeCols + colIndex
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val actionLabelRes = shortcutActionLabelRes(item.action)
+                                val badgeColor = when (item.action) {
+                                    ShortcutActionType.SEND_TEXT -> MaterialTheme.colorScheme.secondaryContainer
+                                    ShortcutActionType.PREV_SESSION,
+                                    ShortcutActionType.NEXT_SESSION -> MaterialTheme.colorScheme.tertiaryContainer
+                                    else -> if (item.action.isThreadAction) MaterialTheme.colorScheme.tertiaryContainer
+                                        else MaterialTheme.colorScheme.surface
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = badgeColor,
+                                    modifier = Modifier.width(52.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = item.label.ifBlank { stringResource(actionLabelRes) },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.text.ifBlank { stringResource(actionLabelRes) },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = stringResource(actionLabelRes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onShortcutsChange(
+                                            moveShortcut(shortcuts, globalIndex, globalIndex - 1)
+                                        )
+                                    },
+                                    enabled = globalIndex > 0,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowUp,
+                                        contentDescription = stringResource(R.string.shortcut_move_up),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onShortcutsChange(
+                                            moveShortcut(shortcuts, globalIndex, globalIndex + 1)
+                                        )
+                                    },
+                                    enabled = globalIndex < shortcuts.lastIndex,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = stringResource(R.string.shortcut_move_down),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { editingTarget = item },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = stringResource(R.string.shortcut_edit),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onShortcutsChange(shortcuts.filterNot { it.id == item.id }) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = stringResource(R.string.shortcut_delete),
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -633,7 +803,11 @@ fun ShortcutSettingsSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { isAddingNew = true },
+                    onClick = {
+                        editingTarget = null
+                        addingToRowIndex = null
+                        isAddingNew = true
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
