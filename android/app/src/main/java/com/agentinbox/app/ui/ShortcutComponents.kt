@@ -2,6 +2,7 @@ package com.agentinbox.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.agentinbox.app.R
 import com.agentinbox.app.data.ReplyShortcut
 import com.agentinbox.app.data.ShortcutActionType
@@ -74,32 +76,65 @@ fun ExecPolicySelector(
     selected: String,
     enabled: Boolean,
     onSelect: ((String) -> Unit)?,
+    rowHeightDp: Int = DEFAULT_COMPOSER_ROW_HEIGHT_DP,
     modifier: Modifier = Modifier
 ) {
     val current = normalizeExecPolicy(selected)
+    val safeHeight = clampComposerRowHeightDp(rowHeightDp)
+    val labelFontSp = composerLabelFontSizeSp(safeHeight)
+    val chipHorizontalPadding = if (safeHeight <= 20) 6.dp else 8.dp
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
             text = stringResource(R.string.exec_policy_label),
             style = MaterialTheme.typography.labelSmall,
+            fontSize = labelFontSp.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         execPolicyValues.forEach { policy ->
-            FilterChip(
-                selected = current == policy,
-                enabled = enabled && onSelect != null,
-                onClick = { onSelect?.invoke(policy) },
-                label = {
+            val isSelected = current == policy
+            val isInteractive = enabled && onSelect != null
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                contentColor = if (isSelected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .height(safeHeight.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = isInteractive) { onSelect?.invoke(policy) }
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = chipHorizontalPadding)
+                ) {
                     Text(
                         text = stringResource(execPolicyLabelRes(policy)),
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = labelFontSp.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1
                     )
-                },
-                modifier = Modifier.height(28.dp)
-            )
+                }
+            }
         }
     }
 }
@@ -115,7 +150,11 @@ internal const val MAX_SHORTCUT_COLUMNS = 8
 internal const val MIN_SHORTCUT_MAX_ROWS = 1
 internal const val MAX_SHORTCUT_MAX_ROWS = 10
 internal const val DEFAULT_SHORTCUT_MAX_ROWS = 1
-internal const val SHORTCUT_BUTTON_HEIGHT_DP = 26
+internal const val MIN_COMPOSER_ROW_HEIGHT_DP = 16
+internal const val MAX_COMPOSER_ROW_HEIGHT_DP = 36
+internal const val DEFAULT_COMPOSER_ROW_HEIGHT_DP = 26
+internal val COMPOSER_ROW_HEIGHT_PRESETS_DP = listOf(16, 18, 20, 22, 24, 26, 30, 34)
+internal const val SHORTCUT_BUTTON_HEIGHT_DP = DEFAULT_COMPOSER_ROW_HEIGHT_DP
 internal const val SHORTCUT_ROW_SPACING_DP = 3
 
 internal fun clampShortcutColumns(columns: Int): Int =
@@ -123,6 +162,22 @@ internal fun clampShortcutColumns(columns: Int): Int =
 
 internal fun clampShortcutMaxRows(maxRows: Int): Int =
     maxRows.coerceIn(MIN_SHORTCUT_MAX_ROWS, MAX_SHORTCUT_MAX_ROWS)
+
+internal fun clampComposerRowHeightDp(heightDp: Int): Int =
+    heightDp.coerceIn(MIN_COMPOSER_ROW_HEIGHT_DP, MAX_COMPOSER_ROW_HEIGHT_DP)
+
+internal fun shortcutRowSpacingDp(rowHeightDp: Int): Int =
+    if (clampComposerRowHeightDp(rowHeightDp) <= 20) 2 else SHORTCUT_ROW_SPACING_DP
+
+internal fun composerLabelFontSizeSp(rowHeightDp: Int): Int = when (clampComposerRowHeightDp(rowHeightDp)) {
+    in 16..18 -> 9
+    in 19..22 -> 10
+    in 23..26 -> 11
+    else -> 12
+}
+
+internal fun composerIconSizeDp(rowHeightDp: Int): Int =
+    (clampComposerRowHeightDp(rowHeightDp) - 6).coerceIn(12, 20)
 
 internal fun shortcutGridRowCount(shortcutCount: Int, columns: Int): Int {
     if (shortcutCount <= 0) return 1
@@ -138,9 +193,14 @@ internal fun shortcutGridTotalRows(shortcutCount: Int, columns: Int, targetRows:
     return maxOf(filledRows, safeTarget)
 }
 
-internal fun shortcutGridMaxHeightDp(maxRows: Int): Int {
+internal fun shortcutGridMaxHeightDp(
+    maxRows: Int,
+    rowHeightDp: Int = DEFAULT_COMPOSER_ROW_HEIGHT_DP
+): Int {
     val safeRows = clampShortcutMaxRows(maxRows)
-    return safeRows * SHORTCUT_BUTTON_HEIGHT_DP + (safeRows - 1) * SHORTCUT_ROW_SPACING_DP
+    val safeHeight = clampComposerRowHeightDp(rowHeightDp)
+    val spacing = shortcutRowSpacingDp(safeHeight)
+    return safeRows * safeHeight + (safeRows - 1) * spacing
 }
 
 /** 1件のショートカットを fromIndex から toIndex へ移動した新しいリストを返す。 */
@@ -196,6 +256,7 @@ fun ShortcutGridBar(
     shortcuts: List<ReplyShortcut>,
     columns: Int,
     maxRows: Int = DEFAULT_SHORTCUT_MAX_ROWS,
+    rowHeightDp: Int = DEFAULT_COMPOSER_ROW_HEIGHT_DP,
     enabled: Boolean,
     onShortcutTap: (ReplyShortcut) -> Unit,
     onShortcutLongPress: (ReplyShortcut) -> Unit,
@@ -203,24 +264,29 @@ fun ShortcutGridBar(
 ) {
     val safeCols = clampShortcutColumns(columns)
     val safeMaxRows = clampShortcutMaxRows(maxRows)
+    val safeHeight = clampComposerRowHeightDp(rowHeightDp)
+    val rowSpacing = shortcutRowSpacingDp(safeHeight)
+    val labelFontSp = composerLabelFontSizeSp(safeHeight)
+    val addIconDp = (composerIconSizeDp(safeHeight) - 2).coerceIn(10, 16)
+    val cornerRadius = if (safeHeight <= 20) 4.dp else 6.dp
     val totalRows = shortcutGridTotalRows(shortcuts.size, safeCols, safeMaxRows)
     val needsScroll = totalRows > safeMaxRows
     val gridModifier = if (needsScroll) {
         Modifier
             .fillMaxWidth()
-            .heightIn(max = shortcutGridMaxHeightDp(safeMaxRows).dp)
+            .heightIn(max = shortcutGridMaxHeightDp(safeMaxRows, safeHeight).dp)
             .verticalScroll(rememberScrollState())
     } else {
         Modifier.fillMaxWidth()
     }
     Column(
         modifier = gridModifier,
-        verticalArrangement = Arrangement.spacedBy(SHORTCUT_ROW_SPACING_DP.dp)
+        verticalArrangement = Arrangement.spacedBy(rowSpacing.dp)
     ) {
         for (rowIndex in 0 until totalRows) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 for (colIndex in 0 until safeCols) {
@@ -244,14 +310,14 @@ fun ShortcutGridBar(
                         val fallbackLabel = shortcutActionShortRes(item.action)
                             ?.let { stringResource(it) } ?: item.text
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(cornerRadius),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             color = containerColor,
                             contentColor = contentColor,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(SHORTCUT_BUTTON_HEIGHT_DP.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .height(safeHeight.dp)
+                                .clip(RoundedCornerShape(cornerRadius))
                                 .combinedClickable(
                                     enabled = enabled,
                                     onClick = { onShortcutTap(item) },
@@ -260,11 +326,12 @@ fun ShortcutGridBar(
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                                modifier = Modifier.padding(horizontal = 3.dp)
                             ) {
                                 Text(
                                     text = item.label.ifBlank { fallbackLabel },
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontSize = labelFontSp.sp,
                                     fontWeight = if (isSend || isSessionNav) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -273,7 +340,7 @@ fun ShortcutGridBar(
                         }
                     } else {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(cornerRadius),
                             border = BorderStroke(
                                 1.dp,
                                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
@@ -282,8 +349,8 @@ fun ShortcutGridBar(
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(SHORTCUT_BUTTON_HEIGHT_DP.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .height(safeHeight.dp)
+                                .clip(RoundedCornerShape(cornerRadius))
                                 .combinedClickable(
                                     enabled = enabled,
                                     onClick = onAddShortcut,
@@ -294,7 +361,7 @@ fun ShortcutGridBar(
                                 Icon(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = stringResource(R.string.shortcut_add),
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(addIconDp.dp)
                                 )
                             }
                         }
@@ -507,9 +574,11 @@ fun ShortcutSettingsSection(
     shortcuts: List<ReplyShortcut>,
     shortcutsPerRow: Int,
     shortcutMaxRows: Int = DEFAULT_SHORTCUT_MAX_ROWS,
+    composerRowHeightDp: Int = DEFAULT_COMPOSER_ROW_HEIGHT_DP,
     onShortcutsChange: (List<ReplyShortcut>) -> Unit,
     onShortcutsPerRowChange: (Int) -> Unit,
-    onShortcutMaxRowsChange: (Int) -> Unit = {}
+    onShortcutMaxRowsChange: (Int) -> Unit = {},
+    onComposerRowHeightDpChange: (Int) -> Unit = {}
 ) {
     var editingTarget by remember { mutableStateOf<ReplyShortcut?>(null) }
     var isAddingNew by remember { mutableStateOf(false) }
@@ -586,6 +655,25 @@ fun ShortcutSettingsSection(
                             selected = shortcutMaxRows == rows,
                             onClick = { onShortcutMaxRowsChange(rows) },
                             label = { Text("$rows") }
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_composer_row_height),
+                    style = MaterialTheme.typography.titleSmall
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    COMPOSER_ROW_HEIGHT_PRESETS_DP.forEach { dp ->
+                        FilterChip(
+                            selected = composerRowHeightDp == dp,
+                            onClick = { onComposerRowHeightDpChange(dp) },
+                            label = { Text("${dp}dp") }
                         )
                     }
                 }
@@ -802,6 +890,7 @@ fun ShortcutSettingsSection(
                         onShortcutsChange(defaultReplyShortcuts())
                         onShortcutsPerRowChange(6)
                         onShortcutMaxRowsChange(DEFAULT_SHORTCUT_MAX_ROWS)
+                        onComposerRowHeightDpChange(DEFAULT_COMPOSER_ROW_HEIGHT_DP)
                     }
                 ) {
                     Icon(

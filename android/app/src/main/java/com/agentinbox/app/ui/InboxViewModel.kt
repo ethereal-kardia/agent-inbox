@@ -2452,6 +2452,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateComposerRowHeightDp(heightDp: Int) {
+        viewModelScope.launch {
+            store.saveComposerRowHeightDp(heightDp)
+        }
+    }
+
     fun exportThread(
         threadId: String,
         includeThinking: Boolean = false,

@@ -196,6 +196,7 @@
     <string name="settings_section_shortcuts">Reply Shortcuts</string>
     <string name="settings_shortcuts_per_row">Buttons per row (even grid)</string>
     <string name="settings_shortcuts_max_rows">Visible rows (1–10)</string>
+    <string name="settings_composer_row_height">Control &amp; shortcut row height</string>
     <string name="settings_shortcuts_hint">Long-press any shortcut button in chat to edit or add.</string>
     <string name="shortcut_row_header">Row %1$d (%2$d/%3$d)</string>
     <string name="shortcut_row_move_up">Move row up</string>

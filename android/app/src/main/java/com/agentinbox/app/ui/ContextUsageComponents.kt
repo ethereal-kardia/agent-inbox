@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -20,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.agentinbox.app.R
 import com.agentinbox.app.data.ContextCumulative
 import com.agentinbox.app.data.ContextSeverity
@@ -39,8 +41,14 @@ private val ContextWarnColor = Color(0xFFE08B00)
  * タップで内訳シートを開く。used_tokens が取れていないスレッドでは値を捏造せず「不明」と出す。
  */
 @Composable
-internal fun ContextUsagePill(usage: ContextUsageResponse?, onClick: () -> Unit) {
+internal fun ContextUsagePill(
+    usage: ContextUsageResponse?,
+    rowHeightDp: Int = DEFAULT_COMPOSER_ROW_HEIGHT_DP,
+    onClick: () -> Unit
+) {
     if (usage == null) return
+    val safeHeight = clampComposerRowHeightDp(rowHeightDp)
+    val labelFontSp = composerLabelFontSizeSp(safeHeight)
     val percent = effectiveContextPercent(usage)
     val severity = contextSeverity(percent)
     val label = formatContextPill(
@@ -57,16 +65,19 @@ internal fun ContextUsagePill(usage: ContextUsageResponse?, onClick: () -> Unit)
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = contentColor.copy(alpha = 0.12f),
-        modifier = Modifier.padding(start = 2.dp)
+        modifier = Modifier
+            .padding(start = 2.dp)
+            .height(safeHeight.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = if (safeHeight <= 20) 7.dp else 10.dp)
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
+                fontSize = labelFontSp.sp,
                 fontWeight = FontWeight.Medium,
                 color = contentColor,
                 maxLines = 1,

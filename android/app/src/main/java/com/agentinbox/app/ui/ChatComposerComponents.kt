@@ -38,12 +38,14 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +76,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.agentinbox.app.R
 import com.agentinbox.app.data.ReplyShortcut
@@ -366,6 +369,7 @@ internal fun NewSessionPane(
             shortcuts = state.settings.shortcuts,
             shortcutsPerRow = state.settings.shortcutsPerRow,
             shortcutMaxRows = state.settings.shortcutMaxRows,
+            composerRowHeightDp = state.settings.composerRowHeightDp,
             pendingAttachments = state.pendingAttachmentsFor(NEW_SESSION_THREAD_ID),
             isUploadingAttachment = state.isUploadingAttachment,
             onUpdateShortcuts = onUpdateShortcuts,
@@ -397,6 +401,7 @@ internal fun ChatInputBar(
     shortcuts: List<ReplyShortcut>,
     shortcutsPerRow: Int,
     shortcutMaxRows: Int = DEFAULT_SHORTCUT_MAX_ROWS,
+    composerRowHeightDp: Int = DEFAULT_COMPOSER_ROW_HEIGHT_DP,
     pendingAttachments: List<UploadResponse>,
     isUploadingAttachment: Boolean,
     onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
@@ -527,15 +532,20 @@ internal fun ChatInputBar(
         }
     }
 
+    val safeRowHeight = clampComposerRowHeightDp(composerRowHeightDp)
+    val actionIconSize = composerIconSizeDp(safeRowHeight).dp
+    val compactSpacing = if (safeRowHeight <= 20) 2.dp else 3.dp
+
     Surface(
         tonalElevation = 2.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(horizontal = 10.dp, vertical = compactSpacing),
+            verticalArrangement = Arrangement.spacedBy(compactSpacing)
         ) {
             // 狭い画面・IME表示中・複数行入力でも最下段の送信ボタン行を常に確保するため、
             // 上部要素＋入力欄を weight(1f, fill = false) + verticalScroll で収める。
@@ -544,7 +554,7 @@ internal fun ChatInputBar(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(compactSpacing)
             ) {
             // 実行権限とコンテキスト使用量ピルを横1行に統合（狭いペインでも折り返さず横スクロールで収める）
             if (onExecPolicyChange != null || contextUsage != null) {
@@ -553,18 +563,20 @@ internal fun ChatInputBar(
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (onExecPolicyChange != null) {
                         ExecPolicySelector(
                             selected = execPolicy,
                             enabled = !isSendingReply,
-                            onSelect = onExecPolicyChange
+                            onSelect = onExecPolicyChange,
+                            rowHeightDp = safeRowHeight
                         )
                     }
                     if (contextUsage != null) {
                         ContextUsagePill(
                             usage = contextUsage,
+                            rowHeightDp = safeRowHeight,
                             onClick = { showContextSheet = true }
                         )
                     }
@@ -585,6 +597,7 @@ internal fun ChatInputBar(
                     else shortcuts.filter { !it.action.isThreadAction },
                 columns = shortcutsPerRow,
                 maxRows = shortcutMaxRows,
+                rowHeightDp = safeRowHeight,
                 enabled = !isSendingReply,
                 onShortcutTap = { sc ->
                     when (sc.action) {
@@ -721,7 +734,7 @@ internal fun ChatInputBar(
             }
             }
 
-            // Row 3 (Bottom): Image, File, Paste, Add, Clear + Send/Stop button (compact 34dp height)
+            // Row 3 (Bottom): Image, File, Paste, Add, Clear + Send/Stop button (scales with composerRowHeightDp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -730,25 +743,25 @@ internal fun ChatInputBar(
                 IconButton(
                     onClick = { imagePickerLauncher.launch("image/*") },
                     enabled = !isSendingReply && !isUploadingAttachment,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(safeRowHeight.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Image,
                         contentDescription = stringResource(R.string.shortcut_attach_image),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(actionIconSize)
                     )
                 }
                 IconButton(
                     onClick = { filePickerLauncher.launch("*/*") },
                     enabled = !isSendingReply && !isUploadingAttachment,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(safeRowHeight.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.AttachFile,
                         contentDescription = stringResource(R.string.shortcut_attach_file),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(actionIconSize)
                     )
                 }
                 IconButton(
@@ -759,26 +772,26 @@ internal fun ChatInputBar(
                         }
                     },
                     enabled = !isSendingReply,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(safeRowHeight.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentPaste,
                         contentDescription = stringResource(R.string.shortcut_paste),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(actionIconSize)
                     )
                 }
                 if (onNewSession != null) {
                     IconButton(
                         onClick = onNewSession,
                         enabled = !isSendingReply,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(safeRowHeight.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = stringResource(R.string.new_session),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(actionIconSize)
                         )
                     }
                 }
@@ -790,13 +803,13 @@ internal fun ChatInputBar(
                             onReplyTextChange("")
                         },
                         enabled = !isSendingReply,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(safeRowHeight.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Clear,
                             contentDescription = stringResource(R.string.shortcut_clear),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(actionIconSize)
                         )
                     }
                 }
@@ -807,11 +820,11 @@ internal fun ChatInputBar(
                     IconButton(
                         onClick = onCancelRun,
                         enabled = !isCancelling,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(safeRowHeight.dp)
                     ) {
                         if (isCancelling) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(actionIconSize),
                                 strokeWidth = 2.dp
                             )
                         } else {
@@ -819,7 +832,7 @@ internal fun ChatInputBar(
                                 imageVector = Icons.Default.Stop,
                                 contentDescription = stringResource(R.string.cancel_run),
                                 tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(actionIconSize)
                             )
                         }
                     }
@@ -828,7 +841,7 @@ internal fun ChatInputBar(
                     IconButton(
                         onClick = submitCurrentReply,
                         enabled = canSend,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(safeRowHeight.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
@@ -840,11 +853,12 @@ internal fun ChatInputBar(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(actionIconSize)
                         )
                     }
                 }
             }
+        }
         }
     }
 }

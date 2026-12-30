@@ -78,4 +78,25 @@ class ShortcutGridLayoutTest {
         assertEquals(listOf("1", "2", "3", "4", "x"), insertShortcutInRow(items, 2, 1, extra).map { it.id })
         assertEquals(listOf("1", "2", "3", "4", "x"), insertShortcutInRow(items, 2, 9, extra).map { it.id })
     }
+
+    @Test
+    fun composerRowHeightHelpers_clampAndScaleCompactly() {
+        assertEquals(16, clampComposerRowHeightDp(10))
+        assertEquals(18, clampComposerRowHeightDp(18))
+        assertEquals(36, clampComposerRowHeightDp(50))
+
+        assertEquals(9, composerLabelFontSizeSp(16))
+        assertEquals(10, composerLabelFontSizeSp(20))
+        assertEquals(11, composerLabelFontSizeSp(26))
+        assertEquals(12, composerLabelFontSizeSp(34))
+
+        assertEquals(12, composerIconSizeDp(16))
+        assertEquals(14, composerIconSizeDp(20))
+        assertEquals(20, composerIconSizeDp(26))
+        assertEquals(20, composerIconSizeDp(34))
+
+        // 18dp height -> 2dp spacing: 5 rows = 98dp, 10 rows = 198dp
+        assertEquals(98, shortcutGridMaxHeightDp(5, 18))
+        assertEquals(198, shortcutGridMaxHeightDp(10, 18))
+    }
 }

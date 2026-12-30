@@ -187,6 +187,7 @@ fun SettingsScreen(
     onShortcutsChange: (List<ReplyShortcut>) -> Unit,
     onShortcutsPerRowChange: (Int) -> Unit,
     onShortcutMaxRowsChange: (Int) -> Unit = {},
+    onComposerRowHeightDpChange: (Int) -> Unit = {},
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onDisconnect: () -> Unit,
@@ -614,9 +615,11 @@ fun SettingsScreen(
                 shortcuts = state.settings.shortcuts,
                 shortcutsPerRow = state.settings.shortcutsPerRow,
                 shortcutMaxRows = state.settings.shortcutMaxRows,
+                composerRowHeightDp = state.settings.composerRowHeightDp,
                 onShortcutsChange = onShortcutsChange,
                 onShortcutsPerRowChange = onShortcutsPerRowChange,
-                onShortcutMaxRowsChange = onShortcutMaxRowsChange
+                onShortcutMaxRowsChange = onShortcutMaxRowsChange,
+                onComposerRowHeightDpChange = onComposerRowHeightDpChange
             )
 
             // Section 3: Connection

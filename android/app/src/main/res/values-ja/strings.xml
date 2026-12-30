@@ -177,6 +177,7 @@
     <string name="settings_section_shortcuts">返信ショートカット</string>
     <string name="settings_shortcuts_per_row">1行あたりのボタン数（均等割付）</string>
     <string name="settings_shortcuts_max_rows">表示段数（1〜10段）</string>
+    <string name="settings_composer_row_height">実行権限・ショートカット・送信行の高さ</string>
     <string name="settings_shortcuts_hint">返信欄のボタンを長押ししても編集・追加できます。</string>
     <string name="shortcut_row_header">%1$d段目 (%2$d/%3$d)</string>
     <string name="shortcut_row_move_up">段を上へ移動</string>
