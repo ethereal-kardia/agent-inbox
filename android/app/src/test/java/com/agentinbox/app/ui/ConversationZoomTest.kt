@@ -35,6 +35,26 @@ class ConversationZoomTest {
     }
 
     @Test
+    fun wheelZoomUpEnlargesAndDownShrinks() {
+        // Android Compose では上回転が負 (拡大)、下回転が正 (縮小)
+        assertEquals(1.1f, applyConversationWheelZoom(1.0f, -1.0f), 0.0001f)
+        assertEquals(1.0f, applyConversationWheelZoom(1.1f, 1.0f), 0.0001f)
+        // 小数 delta（スムーズホイール/トラックパッド）も比例して拡大縮小
+        val halfUp = applyConversationWheelZoom(1.0f, -0.5f)
+        assertEquals(1.0f, applyConversationWheelZoom(halfUp, 0.5f), 0.0001f)
+    }
+
+    @Test
+    fun wheelZoomClampsAndHandlesInvalidDelta() {
+        assertEquals(3.0f, applyConversationWheelZoom(2.9f, -5.0f), 0.0001f)
+        assertEquals(0.1f, applyConversationWheelZoom(0.12f, 5.0f), 0.0001f)
+        assertEquals(1.2f, applyConversationWheelZoom(1.2f, 0f), 0.0001f)
+        assertEquals(1.2f, applyConversationWheelZoom(1.2f, Float.NaN), 0.0001f)
+        assertEquals(1.2f, applyConversationWheelZoom(1.2f, Float.POSITIVE_INFINITY), 0.0001f)
+        assertEquals(1.2f, applyConversationWheelZoom(1.2f, Float.NEGATIVE_INFINITY), 0.0001f)
+    }
+
+    @Test
     fun percentTextRoundsAndClamps() {
         assertEquals("100%", conversationZoomPercentText(1.0f))
         assertEquals("120%", conversationZoomPercentText(1.2f))

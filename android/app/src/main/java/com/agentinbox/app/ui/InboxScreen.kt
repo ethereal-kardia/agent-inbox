@@ -1010,6 +1010,11 @@ private fun ThreadListPane(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .ctrlWheelZoom(
+                    currentScale = { listZoom },
+                    onScaleChange = { listZoom = it },
+                    onScaleCommit = onInboxListFontScaleChange
+                )
                 .pointerInput(Unit) {
                     // 2本指ピンチのときだけズームを消費し、1本指スクロールは LazyColumn に通す。
                     awaitEachGesture {
@@ -1928,6 +1933,11 @@ internal fun ThreadDetailPane(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .ctrlWheelZoom(
+                    currentScale = { conversationZoom },
+                    onScaleChange = { conversationZoom = it },
+                    onScaleCommit = onConversationFontScaleChange
+                )
                 .pointerInput(Unit) {
                     // 2本指ピンチのときだけズームを消費し、1本指スクロールは LazyColumn に通す。
                     awaitEachGesture {
