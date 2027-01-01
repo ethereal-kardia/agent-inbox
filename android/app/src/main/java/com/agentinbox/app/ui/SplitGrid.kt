@@ -87,6 +87,15 @@ internal fun SplitGridArea(
     onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
     onOpenNewSession: () -> Unit,
     onNewSessionInPane: (Int) -> Unit = {},
+    onLoadModels: (String) -> Unit = {},
+    onCreateSession: (agent: String, prompt: String, workspace: String?, model: String?, contextLength: Int?, reasoningEffort: String?, execPolicy: String, clearDraft: Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onCancelNewSession: () -> Unit = {},
+    onUploadNewSessionAttachment: (Uri) -> Unit = {},
+    onRemoveNewSessionAttachment: (String) -> Unit = {},
+    onBrowseWorkspaces: (String?) -> Unit = {},
+    onUpsertWorkspace: (path: String, alias: String, pinned: Boolean, markUsed: Boolean) -> Unit = { _, _, _, _ -> },
+    onToggleWorkspacePin: (String) -> Unit = {},
+    onRemoveWorkspace: (String) -> Unit = {},
     onConversationFontScaleChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -100,6 +109,26 @@ internal fun SplitGridArea(
                         if (slot in state.creatingSplitSlots) {
                             // 新規セッション送信直後〜実スレッド割当完了までは予約スロットで作成中を出す
                             SplitPaneCreating(isActive = state.activeSplitSlot == slot)
+                        } else if (state.pendingNewSessionSlot == slot) {
+                            // 枠内でそのまま新規セッション作成フォームを表示する
+                            SplitNewSessionCell(
+                                slot = slot,
+                                isActive = state.activeSplitSlot == slot,
+                                state = state,
+                                onFocusPane = onFocusPane,
+                                onCancelNewSession = onCancelNewSession,
+                                onDraftChange = onDraftChange,
+                                onLoadModels = onLoadModels,
+                                onCreateSession = onCreateSession,
+                                onUpdateShortcuts = onUpdateShortcuts,
+                                onCyclePaneThread = onCyclePaneThread,
+                                onUploadAttachment = onUploadNewSessionAttachment,
+                                onRemoveAttachment = onRemoveNewSessionAttachment,
+                                onBrowseWorkspaces = onBrowseWorkspaces,
+                                onUpsertWorkspace = onUpsertWorkspace,
+                                onToggleWorkspacePin = onToggleWorkspacePin,
+                                onRemoveWorkspace = onRemoveWorkspace
+                            )
                         } else if (threadId.isBlank()) {
                             SplitEmptyPane(
                                 slot = slot,
@@ -175,6 +204,121 @@ private fun SplitPaneCreating(isActive: Boolean) {
             text = stringResource(R.string.split_pane_creating),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun SplitNewSessionCell(
+    slot: Int,
+    isActive: Boolean,
+    state: InboxUiState,
+    onFocusPane: (Int) -> Unit,
+    onCancelNewSession: () -> Unit,
+    onDraftChange: (String, String) -> Unit,
+    onLoadModels: (String) -> Unit,
+    onCreateSession: (agent: String, prompt: String, workspace: String?, model: String?, contextLength: Int?, reasoningEffort: String?, execPolicy: String, clearDraft: Boolean) -> Unit,
+    onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
+    onCyclePaneThread: (Int, Int) -> Unit,
+    onUploadAttachment: (Uri) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onBrowseWorkspaces: (String?) -> Unit,
+    onUpsertWorkspace: (path: String, alias: String, pinned: Boolean, markUsed: Boolean) -> Unit,
+    onToggleWorkspacePin: (String) -> Unit,
+    onRemoveWorkspace: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            // 枠内のどこを触ってもアクティブペインに切り替える
+            .pointerInput(slot, isActive) {
+                if (!isActive) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.type == PointerEventType.Press && !ev.buttons.isTertiaryPressed) {
+                                onFocusPane(slot)
+                            }
+                        }
+                    }
+                }
+            }
+            .then(
+                if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier
+            )
+    ) {
+        Surface(
+            tonalElevation = if (isActive) 4.dp else 1.dp,
+            color = if (isActive) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(slot) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.type == PointerEventType.Press && ev.buttons.isTertiaryPressed) {
+                                ev.changes.forEach { it.consume() }
+                                onCancelNewSession()
+                            }
+                        }
+                    }
+                }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onFocusPane(slot) }
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "${slot + 1}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(R.string.new_session),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onCancelNewSession,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.split_pane_close),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+        NewSessionPane(
+            state = state,
+            replyText = state.drafts[NEW_SESSION_THREAD_ID].orEmpty(),
+            onReplyTextChange = { text -> onDraftChange(NEW_SESSION_THREAD_ID, text) },
+            onLoadModels = onLoadModels,
+            onCreateSession = onCreateSession,
+            onUpdateShortcuts = onUpdateShortcuts,
+            onSelectPreviousSession = { onCyclePaneThread(slot, -1) },
+            onSelectNextSession = { onCyclePaneThread(slot, 1) },
+            onUploadAttachment = onUploadAttachment,
+            onRemoveAttachment = onRemoveAttachment,
+            onBrowseWorkspaces = onBrowseWorkspaces,
+            onUpsertWorkspace = onUpsertWorkspace,
+            onToggleWorkspacePin = onToggleWorkspacePin,
+            onRemoveWorkspace = onRemoveWorkspace,
+            compact = true,
+            autoFocusInput = isActive,
+            modifier = Modifier.weight(1f).fillMaxWidth()
         )
     }
 }

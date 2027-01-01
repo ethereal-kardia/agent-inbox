@@ -427,11 +427,14 @@ class MainActivity : ComponentActivity() {
             }
             GlobalShortcutKeyAction.CLOSE_ACTIVE -> {
                 when {
-                    state.selectedThreadId == NEW_SESSION_THREAD_ID -> {
+                    state.settings.splitGridEnabled && state.pendingNewSessionSlot == state.activeSplitSlot -> {
                         viewModel.cancelNewSession()
                     }
                     state.settings.splitGridEnabled -> {
                         viewModel.clearSplitPane(state.activeSplitSlot)
+                    }
+                    state.selectedThreadId == NEW_SESSION_THREAD_ID -> {
+                        viewModel.cancelNewSession()
                     }
                     state.selectedThreadId != null -> {
                         viewModel.selectThread(null)

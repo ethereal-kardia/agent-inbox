@@ -293,19 +293,24 @@ fun InboxScreen(
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showDiscardNewSessionDialog by remember { mutableStateOf(false) }
 
+    // 新規セッションのキャンセル要求（本文か添付があれば破棄確認ダイアログを挟む）
+    val requestCancelNewSession: () -> Unit = {
+        val hasPendingInput = state.drafts[NEW_SESSION_THREAD_ID].orEmpty().isNotBlank() ||
+            state.pendingAttachmentsFor(NEW_SESSION_THREAD_ID).isNotEmpty()
+        if (hasPendingInput) showDiscardNewSessionDialog = true else onCancelNewSession()
+    }
+
     // 「戻る」＝新規セッション画面なら入力をキャンセルして一覧へ、スレッド詳細なら一覧へ。
     // 入力済み（本文か添付あり）の時だけ破棄確認を挟む。アプリ終了まで行かせない。
     val handleBack: () -> Unit = {
         when {
-            state.selectedThreadId == NEW_SESSION_THREAD_ID -> {
-                val hasPendingInput = state.drafts[NEW_SESSION_THREAD_ID].orEmpty().isNotBlank() ||
-                    state.pendingAttachmentsFor(NEW_SESSION_THREAD_ID).isNotEmpty()
-                if (hasPendingInput) showDiscardNewSessionDialog = true else onCancelNewSession()
+            state.selectedThreadId == NEW_SESSION_THREAD_ID || state.pendingNewSessionSlot != null -> {
+                requestCancelNewSession()
             }
             state.selectedThreadId != null -> onSelectThread(null)
         }
     }
-    BackHandler(enabled = state.selectedThreadId != null, onBack = handleBack)
+    BackHandler(enabled = state.selectedThreadId != null || state.pendingNewSessionSlot != null, onBack = handleBack)
 
     if (showDiscardNewSessionDialog) {
         AlertDialog(
@@ -384,7 +389,7 @@ fun InboxScreen(
                     activeSlot = state.activeSplitSlot,
                     visibleCount = effectiveGrid.count,
                     threadId = threadId,
-                    reservedSlots = state.creatingSplitSlots
+                    reservedSlots = state.creatingSplitSlots + listOfNotNull(state.pendingNewSessionSlot)
                 )
                 onAssignPane(slot, threadId)
             }
@@ -393,7 +398,7 @@ fun InboxScreen(
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
-                if (state.selectedThreadId == null) {
+                if (state.selectedThreadId == null && state.pendingNewSessionSlot == null) {
                     FloatingActionButton(onClick = onOpenNewSession) {
                         Icon(
                             imageVector = Icons.Default.Add,
@@ -420,7 +425,7 @@ fun InboxScreen(
                             }
                         },
                         navigationIcon = {
-                            if (state.selectedThreadId != null) {
+                            if (state.selectedThreadId != null || state.pendingNewSessionSlot != null) {
                                 IconButton(
                                     onClick = handleBack,
                                     modifier = Modifier.focusProperties { canFocus = false }
@@ -525,25 +530,7 @@ fun InboxScreen(
                             }
                         }
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            if (isNewSession) {
-                                NewSessionPane(
-                                    state = state,
-                                    replyText = state.drafts[NEW_SESSION_THREAD_ID].orEmpty(),
-                                    onReplyTextChange = { text -> onDraftChange(NEW_SESSION_THREAD_ID, text) },
-                                    onLoadModels = onLoadModels,
-                                    onCreateSession = onCreateSession,
-                                    onUpdateShortcuts = onUpdateShortcuts,
-                                    onSelectPreviousSession = onSelectPreviousSession,
-                                    onSelectNextSession = onSelectNextSession,
-                                    onUploadAttachment = onUploadAttachment,
-                                    onRemoveAttachment = onRemoveAttachment,
-                                    onBrowseWorkspaces = onBrowseWorkspaces,
-                                    onUpsertWorkspace = onUpsertWorkspace,
-                                    onToggleWorkspacePin = onToggleWorkspacePin,
-                                    onRemoveWorkspace = onRemoveWorkspace,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else if (splitGridEnabled) {
+                            if (splitGridEnabled) {
                                 SplitGridArea(
                                     state = state,
                                     grid = effectiveGrid,
@@ -572,7 +559,34 @@ fun InboxScreen(
                                     onUpdateShortcuts = onUpdateShortcuts,
                                     onOpenNewSession = onOpenNewSession,
                                     onNewSessionInPane = onOpenNewSessionInPane,
+                                    onLoadModels = onLoadModels,
+                                    onCreateSession = onCreateSession,
+                                    onCancelNewSession = requestCancelNewSession,
+                                    onUploadNewSessionAttachment = onUploadAttachment,
+                                    onRemoveNewSessionAttachment = onRemoveAttachment,
+                                    onBrowseWorkspaces = onBrowseWorkspaces,
+                                    onUpsertWorkspace = onUpsertWorkspace,
+                                    onToggleWorkspacePin = onToggleWorkspacePin,
+                                    onRemoveWorkspace = onRemoveWorkspace,
                                     onConversationFontScaleChange = onConversationFontScaleChange,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (isNewSession) {
+                                NewSessionPane(
+                                    state = state,
+                                    replyText = state.drafts[NEW_SESSION_THREAD_ID].orEmpty(),
+                                    onReplyTextChange = { text -> onDraftChange(NEW_SESSION_THREAD_ID, text) },
+                                    onLoadModels = onLoadModels,
+                                    onCreateSession = onCreateSession,
+                                    onUpdateShortcuts = onUpdateShortcuts,
+                                    onSelectPreviousSession = onSelectPreviousSession,
+                                    onSelectNextSession = onSelectNextSession,
+                                    onUploadAttachment = onUploadAttachment,
+                                    onRemoveAttachment = onRemoveAttachment,
+                                    onBrowseWorkspaces = onBrowseWorkspaces,
+                                    onUpsertWorkspace = onUpsertWorkspace,
+                                    onToggleWorkspacePin = onToggleWorkspacePin,
+                                    onRemoveWorkspace = onRemoveWorkspace,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -652,7 +666,7 @@ fun InboxScreen(
                     }
                 } else {
                     when {
-                        state.selectedThreadId == null -> {
+                        state.selectedThreadId == null && state.pendingNewSessionSlot == null -> {
                         ThreadListPane(
                             state = state,
                             onRefresh = onRefresh,
@@ -677,25 +691,6 @@ fun InboxScreen(
                             onInboxListFontScaleChange = onInboxListFontScaleChange,
                             modifier = Modifier.fillMaxSize()
                         )
-                        }
-                        isNewSession -> {
-                            NewSessionPane(
-                                state = state,
-                                replyText = state.drafts[NEW_SESSION_THREAD_ID].orEmpty(),
-                                onReplyTextChange = { text -> onDraftChange(NEW_SESSION_THREAD_ID, text) },
-                                onLoadModels = onLoadModels,
-                                onCreateSession = onCreateSession,
-                                onUpdateShortcuts = onUpdateShortcuts,
-                                onSelectPreviousSession = onSelectPreviousSession,
-                                onSelectNextSession = onSelectNextSession,
-                                onUploadAttachment = onUploadAttachment,
-                                onRemoveAttachment = onRemoveAttachment,
-                                onBrowseWorkspaces = onBrowseWorkspaces,
-                                onUpsertWorkspace = onUpsertWorkspace,
-                                onToggleWorkspacePin = onToggleWorkspacePin,
-                                onRemoveWorkspace = onRemoveWorkspace,
-                                modifier = Modifier.fillMaxSize()
-                            )
                         }
                         splitGridEnabled -> {
                             SplitGridArea(
@@ -726,7 +721,35 @@ fun InboxScreen(
                                 onUpdateShortcuts = onUpdateShortcuts,
                                 onOpenNewSession = onOpenNewSession,
                                 onNewSessionInPane = onOpenNewSessionInPane,
+                                onLoadModels = onLoadModels,
+                                onCreateSession = onCreateSession,
+                                onCancelNewSession = requestCancelNewSession,
+                                onUploadNewSessionAttachment = onUploadAttachment,
+                                onRemoveNewSessionAttachment = onRemoveAttachment,
+                                onBrowseWorkspaces = onBrowseWorkspaces,
+                                onUpsertWorkspace = onUpsertWorkspace,
+                                onToggleWorkspacePin = onToggleWorkspacePin,
+                                onRemoveWorkspace = onRemoveWorkspace,
                                 onConversationFontScaleChange = onConversationFontScaleChange,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        isNewSession -> {
+                            NewSessionPane(
+                                state = state,
+                                replyText = state.drafts[NEW_SESSION_THREAD_ID].orEmpty(),
+                                onReplyTextChange = { text -> onDraftChange(NEW_SESSION_THREAD_ID, text) },
+                                onLoadModels = onLoadModels,
+                                onCreateSession = onCreateSession,
+                                onUpdateShortcuts = onUpdateShortcuts,
+                                onSelectPreviousSession = onSelectPreviousSession,
+                                onSelectNextSession = onSelectNextSession,
+                                onUploadAttachment = onUploadAttachment,
+                                onRemoveAttachment = onRemoveAttachment,
+                                onBrowseWorkspaces = onBrowseWorkspaces,
+                                onUpsertWorkspace = onUpsertWorkspace,
+                                onToggleWorkspacePin = onToggleWorkspacePin,
+                                onRemoveWorkspace = onRemoveWorkspace,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }

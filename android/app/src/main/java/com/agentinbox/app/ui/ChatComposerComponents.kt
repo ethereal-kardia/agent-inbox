@@ -105,6 +105,8 @@ internal fun NewSessionPane(
     onUpsertWorkspace: (path: String, alias: String, pinned: Boolean, markUsed: Boolean) -> Unit,
     onToggleWorkspacePin: (String) -> Unit,
     onRemoveWorkspace: (String) -> Unit,
+    compact: Boolean = false,
+    autoFocusInput: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     // 新規セッションの既定ハーネス = 前回使ったもの（サーバー/ローカル両方に永続化）
@@ -165,30 +167,32 @@ internal fun NewSessionPane(
     }
 
     Column(modifier = modifier) {
-        Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                AgentBadge(agent = selectedAgent)
-                Text(
-                    text = stringResource(R.string.new_session),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+        if (!compact) {
+            Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AgentBadge(agent = selectedAgent)
+                    Text(
+                        text = stringResource(R.string.new_session),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
-        }
 
-        HorizontalDivider()
+            HorizontalDivider()
+        }
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(if (compact) 8.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 enabledAgents.forEach { agentKey ->
@@ -379,7 +383,8 @@ internal fun NewSessionPane(
             execPolicy = selectedExecPolicy,
             onExecPolicyChange = { selectedExecPolicy = it },
             onUploadAttachment = onUploadAttachment,
-            onRemoveAttachment = onRemoveAttachment
+            onRemoveAttachment = onRemoveAttachment,
+            autoFocus = autoFocusInput
         )
     }
 }

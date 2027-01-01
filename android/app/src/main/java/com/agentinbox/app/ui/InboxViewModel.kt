@@ -566,14 +566,31 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openNewSession(keepPendingSlot: Boolean = false) {
         replyPollJob?.cancel()
-        val defaultAgent = _uiState.value.settings.defaultAgent
+        val st0 = _uiState.value
+        val defaultAgent = st0.settings.defaultAgent
+        val targetSlot: Int? = if (st0.settings.splitGridEnabled) {
+            if (keepPendingSlot && st0.pendingNewSessionSlot != null) {
+                st0.pendingNewSessionSlot.coerceIn(0, MAX_SPLIT_PANES - 1)
+            } else {
+                paneSlotForListPick(
+                    slots = st0.splitPanes,
+                    activeSlot = st0.activeSplitSlot,
+                    visibleCount = visibleSplitPaneCount(),
+                    threadId = NEW_SESSION_THREAD_ID,
+                    reservedSlots = st0.creatingSplitSlots
+                )
+            }
+        } else {
+            null
+        }
         _uiState.update {
             it.copy(
                 selectedThreadId = NEW_SESSION_THREAD_ID,
                 selectedDetail = null,
                 isLoadingDetail = false,
                 errorMessage = null,
-                pendingNewSessionSlot = if (keepPendingSlot) it.pendingNewSessionSlot else null
+                activeSplitSlot = targetSlot ?: it.activeSplitSlot,
+                pendingNewSessionSlot = targetSlot
             )
         }
         loadModels(defaultAgent)
@@ -799,6 +816,11 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                             state.creatingSplitSlots - reservedSplitSlot
                         } else {
                             state.creatingSplitSlots
+                        },
+                        pendingNewSessionSlot = if (state.settings.splitGridEnabled && reservedSplitSlot != null) {
+                            reservedSplitSlot
+                        } else {
+                            state.pendingNewSessionSlot
                         },
                         selectedThreadId = if (state.selectedThreadId == pendingId) NEW_SESSION_THREAD_ID else state.selectedThreadId,
                         selectedDetail = if (state.selectedDetail?.id == pendingId) null else state.selectedDetail
@@ -2819,7 +2841,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             // 他のスロットに居るスレッドは指定スロットへ「移動」（重複表示しない）
             if (existing >= 0 && existing < next.size) next[existing] = ""
             next[slot] = threadId
-            state.copy(splitPanes = next, activeSplitSlot = slot, selectedThreadId = threadId)
+            state.copy(
+                splitPanes = next,
+                activeSplitSlot = slot,
+                selectedThreadId = threadId,
+                pendingNewSessionSlot = if (state.pendingNewSessionSlot == slot) null else state.pendingNewSessionSlot
+            )
         }
         persistSplitPanes(_uiState.value.splitPanes)
         loadPaneThread(threadId)
@@ -2829,14 +2856,15 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSplitPane(slot: Int) {
         if (slot < 0 || slot >= MAX_SPLIT_PANES) return
         _uiState.update { state ->
+            val clearedPending = if (state.pendingNewSessionSlot == slot) null else state.pendingNewSessionSlot
             if (slot !in state.splitPanes.indices) {
                 // ペインを閉じたらそのスロットをアクティブにする（リストから開く先になる）
-                state.copy(activeSplitSlot = slot)
+                state.copy(activeSplitSlot = slot, pendingNewSessionSlot = clearedPending)
             } else {
                 val next = state.splitPanes.toMutableList()
                 next[slot] = ""
                 // 閉じたペインをアクティブのまま残す（次のリスト選択はここに入る）
-                state.copy(splitPanes = next, activeSplitSlot = slot)
+                state.copy(splitPanes = next, activeSplitSlot = slot, pendingNewSessionSlot = clearedPending)
             }
         }
         persistSplitPanes(_uiState.value.splitPanes)
