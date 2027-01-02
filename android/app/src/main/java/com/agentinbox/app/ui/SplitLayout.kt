@@ -67,6 +67,8 @@ fun paneSlotForListPick(
  * 作成開始時に予約した reservedSlot が表示範囲内でまだ空ならそこへ入れる。
  * 待ち時間の間に別スレッドが予約スロットへ入ってしまった場合は、
  * 他の空きスロット（他の作成予約を除く）を優先し、空きが無ければ reservedSlot へ入れる。
+ * forceReserved=true は「そのペインで新規セッションを押した」明示指定の時。
+ * 既存スレッドが入っていても他の空きペインへ逃がさず reservedSlot に固定する。
  */
 fun resolveNewSessionSplitSlot(
     slots: List<String>,
@@ -74,12 +76,14 @@ fun resolveNewSessionSplitSlot(
     activeSlot: Int,
     visibleCount: Int,
     threadId: String,
-    reservedSlots: Set<Int> = emptySet()
+    reservedSlots: Set<Int> = emptySet(),
+    forceReserved: Boolean = false
 ): Int {
     if (visibleCount <= 0) return 0
     val existing = slots.indexOf(threadId)
     if (existing in 0 until visibleCount) return existing
     if (reservedSlot != null && reservedSlot in 0 until visibleCount) {
+        if (forceReserved) return reservedSlot
         if (slots.getOrNull(reservedSlot).orEmpty().isBlank()) return reservedSlot
         val otherEmpty = (0 until visibleCount).firstOrNull {
             it != reservedSlot &&

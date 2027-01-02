@@ -422,7 +422,12 @@ class MainActivity : ComponentActivity() {
             )
         ) {
             GlobalShortcutKeyAction.NEW_SESSION -> {
-                viewModel.openNewSession()
+                if (state.settings.splitGridEnabled) {
+                    // グリッドでは空きペインがあっても、フォーカス中の（押した）枠で開く
+                    viewModel.openNewSessionInPane(state.activeSplitSlot)
+                } else {
+                    viewModel.openNewSession()
+                }
                 return true
             }
             GlobalShortcutKeyAction.CLOSE_ACTIVE -> {

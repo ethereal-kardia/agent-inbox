@@ -678,10 +678,12 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
 
+        // ペインの「新規」から開いた時は、その枠が既存スレッドで埋まっていても
+        // 他の空きペインへ逃がさず、押した枠に作る（explicit=true）。
+        val explicitSplitSlot = _uiState.value.pendingNewSessionSlot?.takeIf { it in 0 until MAX_SPLIT_PANES }
         val reservedSplitSlot: Int? = if (_uiState.value.settings.splitGridEnabled) {
             val st0 = _uiState.value
-            val explicit = st0.pendingNewSessionSlot?.takeIf { it in 0 until MAX_SPLIT_PANES }
-            explicit ?: paneSlotForListPick(
+            explicitSplitSlot ?: paneSlotForListPick(
                 slots = st0.splitPanes,
                 activeSlot = st0.activeSplitSlot,
                 visibleCount = visibleSplitPaneCount(),
@@ -782,7 +784,8 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                                             (reservedSplitSlot ?: -1) + 1
                                         ),
                                         threadId = created.id,
-                                        reservedSlots = otherReserved
+                                        reservedSlots = otherReserved,
+                                        forceReserved = explicitSplitSlot != null
                                     )
                                     if (reservedSplitSlot != null) {
                                         _uiState.update { st ->

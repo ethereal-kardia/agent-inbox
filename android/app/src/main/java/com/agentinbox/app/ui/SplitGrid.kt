@@ -85,7 +85,6 @@ internal fun SplitGridArea(
     onUpdateThreadLabels: (String, List<String>) -> Unit,
     onExportThread: (String, Boolean, Boolean, (ThreadExportResponse) -> Unit) -> Unit,
     onUpdateShortcuts: (List<ReplyShortcut>) -> Unit,
-    onOpenNewSession: () -> Unit,
     onNewSessionInPane: (Int) -> Unit = {},
     onLoadModels: (String) -> Unit = {},
     onCreateSession: (agent: String, prompt: String, workspace: String?, model: String?, contextLength: Int?, reasoningEffort: String?, execPolicy: String, clearDraft: Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> },
@@ -165,7 +164,7 @@ internal fun SplitGridArea(
                                 onUpdateThreadLabels = onUpdateThreadLabels,
                                 onExportThread = onExportThread,
                                 onUpdateShortcuts = onUpdateShortcuts,
-                                onOpenNewSession = onOpenNewSession,
+                                onOpenNewSession = { onNewSessionInPane(slot) },
                                 onConversationFontScaleChange = onConversationFontScaleChange
                             )
                         }

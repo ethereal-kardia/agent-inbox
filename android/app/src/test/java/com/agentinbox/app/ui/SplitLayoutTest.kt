@@ -117,6 +117,58 @@ class SplitLayoutTest {
     }
 
     @Test
+    fun explicitPaneNewSessionStaysInPressedPaneEvenIfAnotherPaneIsEmpty() {
+        // 押した枠(0)に既存スレッドがあり枠(1)が空でも、forceReserved なら押した枠(0)へ入れる
+        assertEquals(
+            0,
+            resolveNewSessionSplitSlot(
+                slots = listOf("a", ""),
+                reservedSlot = 0,
+                activeSlot = 1,
+                visibleCount = 2,
+                threadId = "new-x",
+                forceReserved = true
+            )
+        )
+        // 空きが他にある 4x4 でも同様に押した枠(1)へ入れる
+        assertEquals(
+            1,
+            resolveNewSessionSplitSlot(
+                slots = listOf("a", "b", "", ""),
+                reservedSlot = 1,
+                activeSlot = 0,
+                visibleCount = 4,
+                threadId = "new-y",
+                forceReserved = true
+            )
+        )
+        // 予約枠が表示範囲外なら forceReserved でも通常規則（空きペイン）へフォールバック
+        assertEquals(
+            1,
+            resolveNewSessionSplitSlot(
+                slots = listOf("a", ""),
+                reservedSlot = 3,
+                activeSlot = 0,
+                visibleCount = 2,
+                threadId = "new-z",
+                forceReserved = true
+            )
+        )
+        // forceReserved=false なら従来どおり空きペイン(1)へ逃がす
+        assertEquals(
+            1,
+            resolveNewSessionSplitSlot(
+                slots = listOf("a", ""),
+                reservedSlot = 0,
+                activeSlot = 0,
+                visibleCount = 2,
+                threadId = "new-w",
+                forceReserved = false
+            )
+        )
+    }
+
+    @Test
     fun listPickDoesNotStealReservedCreatingSlot() {
         // slot 0 が新規作成予約中(空文字)のとき、activeSlot=0 でも一覧タップは slot 0 を奪わず slot 1 へ入る
         assertEquals(
